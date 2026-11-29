@@ -350,20 +350,7 @@ index 14b68cf8c..177aa8976 100644
 +	{ "GPU GDDR5 Proximity 1 Raw Temperature (TG1p)", SMC_KEY(TG1p) },
 +	{ "GPU VR Proximity 2 Cooked Temperature (TG2P)", SMC_KEY(TG2P) },
 +	{ "GPU VR Proximity 2 Raw Temperature (TG2p)", SMC_KEY(TG2p) },
-+	{ "GPU VR Temperature (TGVP)", SMC_KEY(TGVP) },
-
-/*
- * Observed on a 2019 Mac Pro with dual AMD Radeon Pro Vega II GPUs.
- *
- * The existing TG-prefixed SMC temperature keys cover GPU 0.
- * Additional TJ-prefixed keys expose GPU 1 temperature telemetry,
- * including die, memory, VRAM and voltage-regulator temperatures.
- *
- * These keys are required to expose the second GPU's thermal sensors
- * through macsmc-hwmon instead of leaving GPU 1 temperature readings
- * unavailable to hardware monitoring applications.
- */
- 
++	{ "GPU VR Temperature (TGVP)", SMC_KEY(TGVP) }, 
 +	{ "GFX 1 Memory Temperature (TJ0M)", SMC_KEY(TJ0M) },
 +	{ "GPU 1 Die Cooked Temperature (TJ0D)", SMC_KEY(TJ0D) },
 +	{ "GPU 1 Die Filtered And Adjusted Temperature (TJ0F)", SMC_KEY(TJ0F) },
@@ -387,7 +374,6 @@ index 14b68cf8c..177aa8976 100644
 +	{ "GPU 1 VR Proximity 2 Cooked Temperature (TJ2P)", SMC_KEY(TJ2P) },
 +	{ "GPU 1 VR Proximity 2 Raw Temperature (TJ2p)", SMC_KEY(TJ2p) },
 +	{ "GPU 1 VR Temperature (TJVP)", SMC_KEY(TJVP) },
-
 +	{ "HDD Bay 3 Temperature (TH2P)", SMC_KEY(TH2P) },
 +	{ "HDD Bay 4 Temperature (TH3P)", SMC_KEY(TH3P) },
 +	{ "HDD Proximity Temperature (TH0P)", SMC_KEY(TH0P) },
