@@ -539,6 +539,7 @@ index 14b68cf8c..177aa8976 100644
 +	{ "GFX B Total Power (PG1R)", SMC_KEY(PG1R) },
 +	{ "GPU (PG0C)", SMC_KEY(PG0C) },
 +	{ "GPU 0 Rail (PG0R)", SMC_KEY(PG0R) },
++	{ "GPU 1 Rail (PG2R)", SMC_KEY(PG2R) },
 +	{ "GPU A VDDCI Low Side Power (PG0S)", SMC_KEY(PG0S) },
 +	{ "GPU Aux Input-Side Power (PG1A)", SMC_KEY(PG1A) },
 +	{ "GPU Aux Load-Side Power (PG0A)", SMC_KEY(PG0A) },
