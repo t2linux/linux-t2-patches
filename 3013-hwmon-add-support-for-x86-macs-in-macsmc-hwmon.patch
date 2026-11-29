@@ -328,7 +328,7 @@ index 14b68cf8c..177aa8976 100644
 +	{ "Filtered Power Supply 1 Proximity Temperature (TpFP)", SMC_KEY(TpFP) },
 +	{ "Filtered Vent Proximity Temperature (TVFP)", SMC_KEY(TVFP) },
 +	{ "Fin Stack Temperature (THFH)", SMC_KEY(THFH) },
-+	{ "GFX Memory Temperature (TG0M)", SMC_KEY(TG0M) },
++	{ "GFX  0 Memory Temperature (TG0M)", SMC_KEY(TG0M) },
 +	{ "GPU 0 Die Cooked Temperature (TG0D)", SMC_KEY(TG0D) },
 +	{ "GPU 0 Die Filtered And Adjusted Temperature (TG0F)", SMC_KEY(TG0F) },
 +	{ "GPU 0 Die Filtered Temperature (TG0E)", SMC_KEY(TG0E) },
@@ -351,6 +351,43 @@ index 14b68cf8c..177aa8976 100644
 +	{ "GPU VR Proximity 2 Cooked Temperature (TG2P)", SMC_KEY(TG2P) },
 +	{ "GPU VR Proximity 2 Raw Temperature (TG2p)", SMC_KEY(TG2p) },
 +	{ "GPU VR Temperature (TGVP)", SMC_KEY(TGVP) },
+
+/*
+ * Observed on a 2019 Mac Pro with dual AMD Radeon Pro Vega II GPUs.
+ *
+ * The existing TG-prefixed SMC temperature keys cover GPU 0.
+ * Additional TJ-prefixed keys expose GPU 1 temperature telemetry,
+ * including die, memory, VRAM and voltage-regulator temperatures.
+ *
+ * These keys are required to expose the second GPU's thermal sensors
+ * through macsmc-hwmon instead of leaving GPU 1 temperature readings
+ * unavailable to hardware monitoring applications.
+ */
+ 
++	{ "GFX 1 Memory Temperature (TJ0M)", SMC_KEY(TJ0M) },
++	{ "GPU 1 Die Cooked Temperature (TJ0D)", SMC_KEY(TJ0D) },
++	{ "GPU 1 Die Filtered And Adjusted Temperature (TJ0F)", SMC_KEY(TJ0F) },
++	{ "GPU 1 Die Filtered Temperature (TJ0E)", SMC_KEY(TJ0E) },
++	{ "GPU 1 Die Raw Temperature (TJ0d)", SMC_KEY(TJ0d) },
++	{ "GPU 1 Die Temperature Max Error (TJ0J)", SMC_KEY(TJ0J) },
++	{ "GPU 1 Die Temperature Trend (TJ0T)", SMC_KEY(TJ0T) },
++	{ "GPU 1 Proximity Cooked Temperature (TJ0P)", SMC_KEY(TJ0P) },
++	{ "GPU 1 Proximity Raw Temperature (TJ0p)", SMC_KEY(TJ0p) },
++	{ "GPU 1 AMD Die Digital Temperature (TJDD)", SMC_KEY(TJDD) },
++	{ "GPU 1 VR Proximity Cooked Temperature (TJ5P)", SMC_KEY(TJ5P) },
++	{ "GPU 1 VRAM Proximity Cooked Temperature (TJ4P)", SMC_KEY(TJ4P) },
++	{ "GPU 1 Die Analog Temperature (TJDF)", SMC_KEY(TJDF) },
++	{ "GPU 1 Digital Die Filtered Temperature (TJ1F)", SMC_KEY(TJ1F) },
++	{ "GPU 1 Digital Die Raw Temperature Without Offset (TJ1d)", SMC_KEY(TJ1d) },
++	{ "GPU 1 Digital Die Temperature (TJ1D)", SMC_KEY(TJ1D) },
++	{ "GPU 1 FB VR Proximity 3 Cooked Temperature (TJ3P)", SMC_KEY(TJ3P) },
++	{ "GPU 1 FB VR Proximity 3 Raw Temperature (TJ3p)", SMC_KEY(TJ3p) },
++	{ "GPU 1 GDDR5 Proximity 1 Cooked Temperature (TJ1P)", SMC_KEY(TJ1P) },
++	{ "GPU 1 GDDR5 Proximity 1 Raw Temperature (TJ1p)", SMC_KEY(TJ1p) },
++	{ "GPU 1 VR Proximity 2 Cooked Temperature (TJ2P)", SMC_KEY(TJ2P) },
++	{ "GPU 1 VR Proximity 2 Raw Temperature (TJ2p)", SMC_KEY(TJ2p) },
++	{ "GPU 1 VR Temperature (TJVP)", SMC_KEY(TJVP) },
+
 +	{ "HDD Bay 3 Temperature (TH2P)", SMC_KEY(TH2P) },
 +	{ "HDD Bay 4 Temperature (TH3P)", SMC_KEY(TH3P) },
 +	{ "HDD Proximity Temperature (TH0P)", SMC_KEY(TH0P) },
