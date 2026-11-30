@@ -187,7 +187,7 @@ index 14b68cf8c..177aa8976 100644
  	default:
  		return 0;
  	}
-@@ -800,6 +834,578 @@ static int macsmc_hwmon_create_sensor(struct device *dev, struct apple_smc *smc,
+@@ -800,6 +834,602 @@ static int macsmc_hwmon_create_sensor(struct device *dev, struct apple_smc *smc,
  	return 0;
  }
  
@@ -790,7 +790,7 @@ index 14b68cf8c..177aa8976 100644
  /*
   * Fan data is exposed by the SMC as multiple sensors.
   *
-@@ -871,6 +1477,57 @@ static int macsmc_hwmon_create_fan(struct device *dev, struct apple_smc *smc,
+@@ -871,6 +1501,57 @@ static int macsmc_hwmon_create_fan(struct device *dev, struct apple_smc *smc,
  	return 0;
  }
  
@@ -848,7 +848,7 @@ index 14b68cf8c..177aa8976 100644
  static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
  					 struct device_node *hwmon_node)
  {
-@@ -907,7 +1564,7 @@ static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
+@@ -907,7 +1588,7 @@ static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
  
  	if (n_fan) {
  		hwmon->fan.fans = devm_kcalloc(hwmon->dev, n_fan,
@@ -857,7 +857,7 @@ index 14b68cf8c..177aa8976 100644
  		if (!hwmon->fan.fans)
  			return -ENOMEM;
  
-@@ -990,6 +1647,103 @@ static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
+@@ -990,6 +1671,103 @@ static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
  	return 0;
  }
  
@@ -961,7 +961,7 @@ index 14b68cf8c..177aa8976 100644
  /* Create NULL-terminated config arrays */
  static void macsmc_hwmon_populate_configs(u32 *configs, const struct macsmc_hwmon_sensors *sensors)
  {
-@@ -1090,9 +1844,9 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
+@@ -1090,9 +1868,9 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
  	/*
  	 * The MFD driver will try to probe us unconditionally. Some devices
  	 * with the SMC do not have hwmon capabilities. Only probe if we have
@@ -973,7 +973,7 @@ index 14b68cf8c..177aa8976 100644
  		return -ENODEV;
  
  	hwmon = devm_kzalloc(&pdev->dev, sizeof(*hwmon),
-@@ -1102,8 +1856,12 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
+@@ -1102,8 +1880,12 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
  
  	hwmon->dev = &pdev->dev;
  	hwmon->smc = smc;
@@ -987,7 +987,7 @@ index 14b68cf8c..177aa8976 100644
  	if (ret) {
  		dev_err(hwmon->dev, "Could not parse sensors\n");
  		return ret;
-@@ -1142,6 +1900,30 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
+@@ -1142,6 +1924,30 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
  	return 0;
  }
  
@@ -1018,7 +1018,7 @@ index 14b68cf8c..177aa8976 100644
  static const struct of_device_id macsmc_hwmon_of_table[] = {
  	{ .compatible = "apple,smc-hwmon" },
  	{}
-@@ -1150,6 +1932,7 @@ MODULE_DEVICE_TABLE(of, macsmc_hwmon_of_table);
+@@ -1150,6 +1956,7 @@ MODULE_DEVICE_TABLE(of, macsmc_hwmon_of_table);
  
  static struct platform_driver macsmc_hwmon_driver = {
  	.probe = macsmc_hwmon_probe,
@@ -1026,7 +1026,7 @@ index 14b68cf8c..177aa8976 100644
  	.driver = {
  		.name = "macsmc-hwmon",
  		.of_match_table = macsmc_hwmon_of_table,
-@@ -1160,3 +1943,4 @@ module_platform_driver(macsmc_hwmon_driver);
+@@ -1160,3 +1967,4 @@ module_platform_driver(macsmc_hwmon_driver);
  MODULE_DESCRIPTION("Apple Silicon SMC hwmon driver");
  MODULE_AUTHOR("James Calligeros <jcalligeros99@gmail.com>");
  MODULE_LICENSE("Dual MIT/GPL");
