@@ -1,4 +1,4 @@
-From 99d6c454a2e2ddb2cacc05ecdaeeb540369ca766 Mon Sep 17 00:00:00 2001
+From f6734bf45f5a7e48511f62ce477dd095deb307ac Mon Sep 17 00:00:00 2001
 From: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 Date: Mon, 5 Oct 2026 03:39:02 -0400
 Subject: [PATCH 13/15] hwmon: add support for x86 macs in macsmc-hwmon
@@ -14,14 +14,14 @@ machines aswell.
 Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
  drivers/hwmon/Kconfig        |   5 +-
- drivers/hwmon/macsmc-hwmon.c | 818 ++++++++++++++++++++++++++++++++++-
- 2 files changed, 803 insertions(+), 20 deletions(-)
+ drivers/hwmon/macsmc-hwmon.c | 842 ++++++++++++++++++++++++++++++++++-
+ 2 files changed, 827 insertions(+), 20 deletions(-)
 
 diff --git a/drivers/hwmon/Kconfig b/drivers/hwmon/Kconfig
-index 91ca7031c..4d0bb87ff 100644
+index 48c30e907..8cab55f94 100644
 --- a/drivers/hwmon/Kconfig
 +++ b/drivers/hwmon/Kconfig
-@@ -1244,13 +1244,12 @@ config SENSORS_LTQ_CPUTEMP
+@@ -1221,13 +1221,12 @@ config SENSORS_LTQ_CPUTEMP
  	  sensor inside your CPU.
  
  config SENSORS_MACSMC_HWMON
@@ -38,7 +38,7 @@ index 91ca7031c..4d0bb87ff 100644
  	  This driver can also be built as a module. If so, the module will
  	  be called macsmc-hwmon.
 diff --git a/drivers/hwmon/macsmc-hwmon.c b/drivers/hwmon/macsmc-hwmon.c
-index 14b68cf8c..177aa8976 100644
+index 14b68cf8c..d531eb412 100644
 --- a/drivers/hwmon/macsmc-hwmon.c
 +++ b/drivers/hwmon/macsmc-hwmon.c
 @@ -2,7 +2,7 @@
@@ -328,7 +328,7 @@ index 14b68cf8c..177aa8976 100644
 +	{ "Filtered Power Supply 1 Proximity Temperature (TpFP)", SMC_KEY(TpFP) },
 +	{ "Filtered Vent Proximity Temperature (TVFP)", SMC_KEY(TVFP) },
 +	{ "Fin Stack Temperature (THFH)", SMC_KEY(THFH) },
-+	{ "GFX  0 Memory Temperature (TG0M)", SMC_KEY(TG0M) },
++	{ "GFX 0 Memory Temperature (TG0M)", SMC_KEY(TG0M) },
 +	{ "GPU 0 Die Cooked Temperature (TG0D)", SMC_KEY(TG0D) },
 +	{ "GPU 0 Die Filtered And Adjusted Temperature (TG0F)", SMC_KEY(TG0F) },
 +	{ "GPU 0 Die Filtered Temperature (TG0E)", SMC_KEY(TG0E) },
@@ -350,7 +350,7 @@ index 14b68cf8c..177aa8976 100644
 +	{ "GPU GDDR5 Proximity 1 Raw Temperature (TG1p)", SMC_KEY(TG1p) },
 +	{ "GPU VR Proximity 2 Cooked Temperature (TG2P)", SMC_KEY(TG2P) },
 +	{ "GPU VR Proximity 2 Raw Temperature (TG2p)", SMC_KEY(TG2p) },
-+	{ "GPU VR Temperature (TGVP)", SMC_KEY(TGVP) }, 
++	{ "GPU VR Temperature (TGVP)", SMC_KEY(TGVP) },
 +	{ "GFX 1 Memory Temperature (TJ0M)", SMC_KEY(TJ0M) },
 +	{ "GPU 1 Die Cooked Temperature (TJ0D)", SMC_KEY(TJ0D) },
 +	{ "GPU 1 Die Filtered And Adjusted Temperature (TJ0F)", SMC_KEY(TJ0F) },
@@ -539,7 +539,7 @@ index 14b68cf8c..177aa8976 100644
 +	{ "GFX B Total Power (PG1R)", SMC_KEY(PG1R) },
 +	{ "GPU (PG0C)", SMC_KEY(PG0C) },
 +	{ "GPU 0 Rail (PG0R)", SMC_KEY(PG0R) },
-+	{ "GPU 1 Rail (PG2R)", SMC_KEY(PG2R) },
++	{ "GPU 2 Rail (PG2R)", SMC_KEY(PG2R) },
 +	{ "GPU A VDDCI Low Side Power (PG0S)", SMC_KEY(PG0S) },
 +	{ "GPU Aux Input-Side Power (PG1A)", SMC_KEY(PG1A) },
 +	{ "GPU Aux Load-Side Power (PG0A)", SMC_KEY(PG0A) },

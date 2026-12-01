@@ -1,4 +1,4 @@
-From ac2c55912e805e41076b949252bb7d57891e6f64 Mon Sep 17 00:00:00 2001
+From 2632243c8a45fe5a9e71bda7bc3d4b2299fb4c17 Mon Sep 17 00:00:00 2001
 From: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 Date: Sat, 3 Oct 2026 21:18:24 -0400
 Subject: [PATCH 06/15] leds: add support for macsmc kbl
@@ -17,7 +17,7 @@ Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
  create mode 100644 drivers/leds/leds-macsmc.c
 
 diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
-index 7ec2c8d78..30cd64d41 100644
+index d0d318223..1fd8161a1 100644
 --- a/drivers/leds/Kconfig
 +++ b/drivers/leds/Kconfig
 @@ -729,6 +729,17 @@ config LEDS_ADP5520
@@ -39,12 +39,12 @@ index 7ec2c8d78..30cd64d41 100644
  	tristate "LED Support for Maxim 5970"
  	depends on LEDS_CLASS
 diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
-index 4d4b08915..1ef8b970d 100644
+index a68244bd5..4af45b252 100644
 --- a/drivers/leds/Makefile
 +++ b/drivers/leds/Makefile
-@@ -63,6 +63,7 @@ obj-$(CONFIG_LEDS_LP8864)		+= leds-lp8864.o
+@@ -62,6 +62,7 @@ obj-$(CONFIG_LEDS_LP8860)		+= leds-lp8860.o
+ obj-$(CONFIG_LEDS_LP8864)		+= leds-lp8864.o
  obj-$(CONFIG_LEDS_LT3593)		+= leds-lt3593.o
- obj-$(CONFIG_LEDS_LTC3208)		+= leds-ltc3208.o
  obj-$(CONFIG_LEDS_LTC3220)		+= leds-ltc3220.o
 +obj-$(CONFIG_LEDS_MACSMC)		+= leds-macsmc.o
  obj-$(CONFIG_LEDS_MAX5970)		+= leds-max5970.o
