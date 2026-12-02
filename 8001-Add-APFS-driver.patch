@@ -1,12 +1,12 @@
-From c7439e20840de33f4a8de5b7abcfb3fa7d64f0a8 Mon Sep 17 00:00:00 2001
+From ef2d49fa2b19bfcfbf6577d44cdbe6ee56342407 Mon Sep 17 00:00:00 2001
 From: "github-actions[bot]"
  <41898282+github-actions[bot]@users.noreply.github.com>
-Date: Fri, 20 Nov 2026 00:49:52 +0000
+Date: Wed, 2 Dec 2026 15:15:38 +0000
 Subject: [PATCH] Add APFS driver
 
 ---
  fs/apfs/Makefile                  |   28 +
- fs/apfs/apfs.h                    | 1384 +++++++++++++
+ fs/apfs/apfs.h                    | 1385 +++++++++++++
  fs/apfs/apfs_raw.h                | 1570 ++++++++++++++
  fs/apfs/btree.c                   | 1174 +++++++++++
  fs/apfs/compress.c                |  478 +++++
@@ -30,8 +30,8 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/node.c                    | 2069 +++++++++++++++++++
  fs/apfs/object.c                  |  315 +++
  fs/apfs/snapshot.c                |  687 +++++++
- fs/apfs/spaceman.c                | 1480 ++++++++++++++
- fs/apfs/super.c                   | 2280 +++++++++++++++++++++
+ fs/apfs/spaceman.c                | 1498 ++++++++++++++
+ fs/apfs/super.c                   | 2270 +++++++++++++++++++++
  fs/apfs/symlink.c                 |   80 +
  fs/apfs/transaction.c             | 1059 ++++++++++
  fs/apfs/unicode.c                 | 3156 +++++++++++++++++++++++++++++
@@ -39,7 +39,7 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/version.h                 |    1 +
  fs/apfs/xattr.c                   |  923 +++++++++
  fs/apfs/xfield.c                  |  171 ++
- 34 files changed, 27513 insertions(+)
+ 34 files changed, 27522 insertions(+)
  create mode 100644 fs/apfs/Makefile
  create mode 100644 fs/apfs/apfs.h
  create mode 100644 fs/apfs/apfs_raw.h
@@ -111,10 +111,10 @@ index 000000000..2bafc31f1
 +	make -C $(KERNEL_DIR) M=$(PWD) clean
 diff --git a/fs/apfs/apfs.h b/fs/apfs/apfs.h
 new file mode 100644
-index 000000000..14e483951
+index 000000000..91b4a790a
 --- /dev/null
 +++ b/fs/apfs/apfs.h
-@@ -0,0 +1,1384 @@
+@@ -0,0 +1,1385 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -1285,6 +1285,7 @@ index 000000000..14e483951
 +
 +/* spaceman.c */
 +extern int apfs_read_spaceman(struct super_block *sb);
++extern void apfs_free_spaceman(struct apfs_nxsb_info *nxi);
 +extern int apfs_free_queue_insert_nocache(struct super_block *sb, u64 bno, u64 count);
 +extern int apfs_free_queue_insert(struct super_block *sb, u64 bno, u64 count);
 +extern int apfs_spaceman_allocate_block(struct super_block *sb, u64 *bno, bool backwards);
@@ -18563,10 +18564,10 @@ index 000000000..8459a8d2a
 +}
 diff --git a/fs/apfs/spaceman.c b/fs/apfs/spaceman.c
 new file mode 100644
-index 000000000..629a38d44
+index 000000000..0ad53d9b4
 --- /dev/null
 +++ b/fs/apfs/spaceman.c
-@@ -0,0 +1,1480 @@
+@@ -0,0 +1,1498 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2019 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -19227,6 +19228,25 @@ index 000000000..629a38d44
 +}
 +
 +/**
++ * apfs_free_spaceman - Free the in-memory spaceman and its ip bitmaps
++ * @nxi: container superblock info
++ */
++void apfs_free_spaceman(struct apfs_nxsb_info *nxi)
++{
++	struct apfs_spaceman *sm = nxi->nx_spaceman;
++	u32 bmap_idx;
++
++	if (!sm)
++		return;
++	for (bmap_idx = 0; bmap_idx < sm->sm_ip_bmaps_count; ++bmap_idx) {
++		kfree(sm->sm_ip_bmaps[bmap_idx].block);
++		sm->sm_ip_bmaps[bmap_idx].block = NULL;
++	}
++	kfree(sm);
++	nxi->nx_spaceman = NULL;
++}
++
++/**
 + * apfs_allocate_spaceman - Allocate an in-memory spaceman struct, if needed
 + * @sb:		superblock structure
 + * @raw:	on-disk spaceman struct
@@ -19279,8 +19299,7 @@ index 000000000..629a38d44
 +	err = apfs_read_ip_bitmaps(sb);
 +	if (err) {
 +		apfs_err(sb, "failed to read the ip bitmaps");
-+		kfree(spaceman);
-+		nxi->nx_spaceman = spaceman = NULL;
++		apfs_free_spaceman(nxi);
 +		return ERR_PTR(err);
 +	}
 +
@@ -19320,8 +19339,7 @@ index 000000000..629a38d44
 +	spaceman = apfs_allocate_spaceman(sb, sm_raw, sm_eph_info->size);
 +	if (IS_ERR(spaceman)) {
 +		apfs_err(sb, "failed to allocate spaceman");
-+		err = PTR_ERR(spaceman);
-+		goto fail;
++		return PTR_ERR(spaceman);
 +	}
 +
 +	spaceman->sm_free_cache_base = spaceman->sm_free_cache_blkcnt = 0;
@@ -19364,7 +19382,8 @@ index 000000000..629a38d44
 +	return 0;
 +
 +fail:
-+	spaceman->sm_raw = NULL;
++	if (!IS_ERR_OR_NULL(spaceman))
++		spaceman->sm_raw = NULL;
 +	return err;
 +}
 +
@@ -20049,10 +20068,10 @@ index 000000000..629a38d44
 +}
 diff --git a/fs/apfs/super.c b/fs/apfs/super.c
 new file mode 100644
-index 000000000..fff12585b
+index 000000000..57b550c8a
 --- /dev/null
 +++ b/fs/apfs/super.c
-@@ -0,0 +1,2280 @@
+@@ -0,0 +1,2270 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -20526,8 +20545,6 @@ index 000000000..fff12585b
 +{
 +	struct apfs_nxsb_info *nxi = sbi->s_nxi;
 +	struct apfs_ephemeral_object_info *eph_list = NULL;
-+	struct apfs_spaceman *sm = NULL;
-+	u32 bmap_idx;
 +	int i;
 +
 +	if (!nxi)
@@ -20560,15 +20577,7 @@ index 000000000..fff12585b
 +	nxi->nx_tier2_info = NULL;
 +
 +	list_del(&nxi->nx_list);
-+	sm = nxi->nx_spaceman;
-+	if (sm) {
-+		for (bmap_idx = 0; bmap_idx < sm->sm_ip_bmaps_count; ++bmap_idx) {
-+			kfree(sm->sm_ip_bmaps[bmap_idx].block);
-+			sm->sm_ip_bmaps[bmap_idx].block = NULL;
-+		}
-+		kfree(sm);
-+		nxi->nx_spaceman = sm = NULL;
-+	}
++	apfs_free_spaceman(nxi);
 +	kfree(nxi);
 +out:
 +	sbi->s_nxi = NULL;
