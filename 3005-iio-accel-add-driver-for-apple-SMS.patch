@@ -1,4 +1,4 @@
-From 07ba22f4cfab21cd14930434d5ad1a59a6c6520d Mon Sep 17 00:00:00 2001
+From 21953d59eee8dde67549537c7a079e9d746fda6d Mon Sep 17 00:00:00 2001
 From: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 Date: Sat, 3 Oct 2026 21:15:47 -0400
 Subject: [PATCH 05/15] iio/accel: add driver for apple SMS
@@ -13,9 +13,9 @@ Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
  drivers/iio/accel/Kconfig        |  10 ++
  drivers/iio/accel/Makefile       |   1 +
- drivers/iio/accel/macsmc-accel.c | 257 +++++++++++++++++++++++++++++++
+ drivers/iio/accel/macsmc-accel.c | 260 +++++++++++++++++++++++++++++++
  drivers/mfd/macsmc-core.c        |  10 ++
- 4 files changed, 278 insertions(+)
+ 4 files changed, 281 insertions(+)
  create mode 100644 drivers/iio/accel/macsmc-accel.c
 
 diff --git a/drivers/iio/accel/Kconfig b/drivers/iio/accel/Kconfig
@@ -53,10 +53,10 @@ index fa440a859..52fe661de 100644
  obj-$(CONFIG_MMA7455_I2C)	+= mma7455_i2c.o
 diff --git a/drivers/iio/accel/macsmc-accel.c b/drivers/iio/accel/macsmc-accel.c
 new file mode 100644
-index 000000000..fcca0b8fa
+index 000000000..79891fd13
 --- /dev/null
 +++ b/drivers/iio/accel/macsmc-accel.c
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,260 @@
 +// SPDX-License-Identifier: GPL-2.0-only OR MIT
 +/*
 + * Apple SMC sudden motion sensor (SMS) driver
@@ -199,6 +199,7 @@ index 000000000..fcca0b8fa
 +	{
 +		.type = IIO_EV_TYPE_THRESH,
 +		.dir = IIO_EV_DIR_FALLING,
++		.mask_separate = BIT(IIO_EV_INFO_ENABLE),
 +	},
 +};
 +
@@ -206,10 +207,12 @@ index 000000000..fcca0b8fa
 +	{
 +		.type = IIO_EV_TYPE_THRESH,
 +		.dir = IIO_EV_DIR_RISING,
++		.mask_separate = BIT(IIO_EV_INFO_ENABLE),
 +	},
 +	{
 +		.type = IIO_EV_TYPE_CHANGE,
 +		.dir = IIO_EV_DIR_NONE,
++		.mask_separate = BIT(IIO_EV_INFO_ENABLE),
 +	},
 +};
 +

@@ -1,4 +1,4 @@
-From 8e55b7053a8d463d5866385b7a0beb826d760037 Mon Sep 17 00:00:00 2001
+From 81fb0a1c361a376e5a7a146fb57cc88c94cd2944 Mon Sep 17 00:00:00 2001
 From: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 Date: Fri, 11 Sep 2026 16:34:42 -0400
 Subject: [PATCH 02/15] platform/x86: add backend for macsmc in intel macs
@@ -15,8 +15,8 @@ Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
  drivers/platform/x86/Kconfig       |  10 +
  drivers/platform/x86/Makefile      |   1 +
- drivers/platform/x86/macsmc-acpi.c | 685 +++++++++++++++++++++++++++++
- 3 files changed, 696 insertions(+)
+ drivers/platform/x86/macsmc-acpi.c | 695 +++++++++++++++++++++++++++++
+ 3 files changed, 706 insertions(+)
  create mode 100644 drivers/platform/x86/macsmc-acpi.c
 
 diff --git a/drivers/platform/x86/Kconfig b/drivers/platform/x86/Kconfig
@@ -54,10 +54,10 @@ index cab20a414..933aed4a8 100644
  # ASUS
 diff --git a/drivers/platform/x86/macsmc-acpi.c b/drivers/platform/x86/macsmc-acpi.c
 new file mode 100644
-index 000000000..3a10904cf
+index 000000000..8a93245c9
 --- /dev/null
 +++ b/drivers/platform/x86/macsmc-acpi.c
-@@ -0,0 +1,685 @@
+@@ -0,0 +1,695 @@
 +// SPDX-License-Identifier: GPL-2.0-only OR MIT
 +/*
 + * Apple SMC ACPI backend
@@ -149,6 +149,16 @@ index 000000000..3a10904cf
 +{
 +	u8 status;
 +	int ret;
++
++	if (smc->interrupt_enabled) {
++		reinit_completion(&smc->cmd_done);
++		if (wait_for_completion_timeout(&smc->cmd_done,
++					msecs_to_jiffies(SMC_TIMEOUT_MS)) > 0)
++			return 0;
++
++		smc->interrupt_enabled = 0;
++		dev_dbg(smc->dev, "mmio/wait: interrupt missed, reverting to polling\n");
++	}
 +
 +	ret = read_poll_timeout(inb, status, (status & mask) == val,
 +				USEC_PER_MSEC, SMC_TIMEOUT_MS * USEC_PER_MSEC,
