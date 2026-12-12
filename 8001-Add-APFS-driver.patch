@@ -1,19 +1,19 @@
-From 9bc1962b00d86dda82847b836230a4c6e3936627 Mon Sep 17 00:00:00 2001
+From 47b1c7a0da9aaa3ccdb1e4fd6bffa7180612f496 Mon Sep 17 00:00:00 2001
 From: "github-actions[bot]"
  <41898282+github-actions[bot]@users.noreply.github.com>
-Date: Wed, 2 Dec 2026 15:15:34 +0000
+Date: Sat, 12 Dec 2026 09:52:25 +0000
 Subject: [PATCH] Add APFS driver
 
 ---
  fs/apfs/Makefile                  |   28 +
- fs/apfs/apfs.h                    | 1385 +++++++++++++
+ fs/apfs/apfs.h                    | 1383 +++++++++++++
  fs/apfs/apfs_raw.h                | 1570 ++++++++++++++
  fs/apfs/btree.c                   | 1174 +++++++++++
- fs/apfs/compress.c                |  478 +++++
- fs/apfs/dir.c                     | 1513 ++++++++++++++
+ fs/apfs/compress.c                |  507 +++++
+ fs/apfs/dir.c                     | 1539 ++++++++++++++
  fs/apfs/extents.c                 | 2382 ++++++++++++++++++++++
  fs/apfs/file.c                    |  400 ++++
- fs/apfs/inode.c                   | 2718 +++++++++++++++++++++++++
+ fs/apfs/inode.c                   | 2729 +++++++++++++++++++++++++
  fs/apfs/key.c                     |  337 +++
  fs/apfs/libzbitmap.c              |  442 ++++
  fs/apfs/libzbitmap.h              |   31 +
@@ -26,20 +26,20 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/lzfse/lzvn_decode_base.c  |  487 +++++
  fs/apfs/lzfse/lzvn_decode_base.h  |   73 +
  fs/apfs/message.c                 |   29 +
- fs/apfs/namei.c                   |  146 ++
- fs/apfs/node.c                    | 2069 +++++++++++++++++++
+ fs/apfs/namei.c                   |  100 +
+ fs/apfs/node.c                    | 2073 +++++++++++++++++++
  fs/apfs/object.c                  |  315 +++
  fs/apfs/snapshot.c                |  687 +++++++
  fs/apfs/spaceman.c                | 1498 ++++++++++++++
- fs/apfs/super.c                   | 2270 +++++++++++++++++++++
- fs/apfs/symlink.c                 |   80 +
- fs/apfs/transaction.c             | 1059 ++++++++++
+ fs/apfs/super.c                   | 2265 +++++++++++++++++++++
+ fs/apfs/symlink.c                 |   78 +
+ fs/apfs/transaction.c             | 1063 ++++++++++
  fs/apfs/unicode.c                 | 3156 +++++++++++++++++++++++++++++
  fs/apfs/unicode.h                 |   27 +
  fs/apfs/version.h                 |    1 +
  fs/apfs/xattr.c                   |  923 +++++++++
  fs/apfs/xfield.c                  |  171 ++
- 34 files changed, 27522 insertions(+)
+ 34 files changed, 27541 insertions(+)
  create mode 100644 fs/apfs/Makefile
  create mode 100644 fs/apfs/apfs.h
  create mode 100644 fs/apfs/apfs_raw.h
@@ -111,10 +111,10 @@ index 000000000..2bafc31f1
 +	make -C $(KERNEL_DIR) M=$(PWD) clean
 diff --git a/fs/apfs/apfs.h b/fs/apfs/apfs.h
 new file mode 100644
-index 000000000..91b4a790a
+index 000000000..9cde7f89c
 --- /dev/null
 +++ b/fs/apfs/apfs.h
-@@ -0,0 +1,1385 @@
+@@ -0,0 +1,1383 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -1081,8 +1081,7 @@ index 000000000..91b4a790a
 +extern int apfs_compress_get_size(struct inode *inode, loff_t *size);
 +
 +/* dir.c */
-+extern int apfs_inode_by_name(struct inode *dir, const struct qstr *child,
-+			      u64 *ino);
++extern int apfs_inode_by_name(struct inode *dir, const struct qstr *child, u64 *ino, char **truename_p, int *truelen_p);
 +extern int apfs_mkany(struct inode *dir, struct dentry *dentry,
 +		      umode_t mode, dev_t rdev, const char *symname);
 +
@@ -1351,7 +1350,6 @@ index 000000000..91b4a790a
 +/* namei.c */
 +extern const struct inode_operations apfs_dir_inode_operations;
 +extern const struct inode_operations apfs_special_inode_operations;
-+extern const struct dentry_operations apfs_dentry_operations;
 +
 +/* symlink.c */
 +extern const struct inode_operations apfs_symlink_inode_operations;
@@ -4258,10 +4256,10 @@ index 000000000..e0b4c2998
 +}
 diff --git a/fs/apfs/compress.c b/fs/apfs/compress.c
 new file mode 100644
-index 000000000..2e05e7a02
+index 000000000..25f1ab884
 --- /dev/null
 +++ b/fs/apfs/compress.c
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,507 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2020 Corellium LLC
@@ -4490,6 +4488,10 @@ index 000000000..2e05e7a02
 +		csize = comp_data->size - sizeof(struct apfs_compress_hdr);
 +	}
 +
++	if (csize == 0) {
++		apfs_err(sb, "compressed block has no data");
++		return -EFSCORRUPTED;
++	}
 +	cdata = kvmalloc(csize, GFP_KERNEL);
 +	if (!cdata)
 +		return -ENOMEM;
@@ -4511,6 +4513,11 @@ index 000000000..2e05e7a02
 +			bsize = res;
 +			res = 0;
 +		} else if ((cdata[0] & 0x0F) == 0x0F) {
++			if (bsize < csize - 1) {
++				apfs_err(sb, "uncompressed zlib block is too long");
++				res = -EFSCORRUPTED;
++				goto fail;
++			}
 +			memcpy(tmp, &cdata[1], csize - 1);
 +			bsize = csize - 1;
 +		} else {
@@ -4522,6 +4529,11 @@ index 000000000..2e05e7a02
 +	case APFS_COMPRESS_LZVN_RSRC:
 +	case APFS_COMPRESS_LZVN_ATTR:
 +		if (cdata[0] == 0x06) {
++			if (bsize < csize - 1) {
++				apfs_err(sb, "uncompressed lzvn block is too long");
++				res = -EFSCORRUPTED;
++				goto fail;
++			}
 +			memcpy(tmp, &cdata[1], csize - 1);
 +			bsize = csize - 1;
 +		} else {
@@ -4545,6 +4557,11 @@ index 000000000..2e05e7a02
 +			}
 +			res = 0;
 +		} else if ((cdata[0] & 0x0F) == 0x0F) {
++			if (bsize < csize - 1) {
++				apfs_err(sb, "uncompressed lzbitmap block is too long");
++				res = -EFSCORRUPTED;
++				goto fail;
++			}
 +			memcpy(tmp, &cdata[1], csize - 1);
 +			bsize = csize - 1;
 +		} else {
@@ -4566,6 +4583,11 @@ index 000000000..2e05e7a02
 +			bsize = res;
 +			res = 0;
 +		} else {
++			if (bsize < csize - 1) {
++				apfs_err(sb, "uncompressed lzfse block is too long");
++				res = -EFSCORRUPTED;
++				goto fail;
++			}
 +			/* cdata[0] == 0xff, apparently */
 +			memcpy(tmp, &cdata[1], csize - 1);
 +			bsize = csize - 1;
@@ -4573,6 +4595,11 @@ index 000000000..2e05e7a02
 +		break;
 +	case APFS_COMPRESS_PLAIN_RSRC:
 +	case APFS_COMPRESS_PLAIN_ATTR:
++		if (bsize < csize - 1) {
++			apfs_err(sb, "uncompressed block is too long");
++			res = -EFSCORRUPTED;
++			goto fail;
++		}
 +		memcpy(tmp, &cdata[1], csize - 1);
 +		bsize = csize - 1;
 +		break;
@@ -4742,10 +4769,10 @@ index 000000000..2e05e7a02
 +}
 diff --git a/fs/apfs/dir.c b/fs/apfs/dir.c
 new file mode 100644
-index 000000000..223c5d0b7
+index 000000000..38ec44941
 --- /dev/null
 +++ b/fs/apfs/dir.c
-@@ -0,0 +1,1513 @@
+@@ -0,0 +1,1539 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -4785,6 +4812,10 @@ index 000000000..223c5d0b7
 +	}
 +	if (query->len < sizeof(*de)) {
 +		apfs_err(sb, "value is too small (%d)", query->len);
++		return -EFSCORRUPTED;
++	}
++	if (namelen - 1 > APFS_NAME_LEN) {
++		apfs_err(sb, "filename is too long (%d)", namelen);
 +		return -EFSCORRUPTED;
 +	}
 +
@@ -4899,27 +4930,48 @@ index 000000000..223c5d0b7
 + * @dir:	parent directory
 + * @child:	filename
 + * @ino:	on return, the inode number found
++ * @truename_p:	on return, the actual on-disk name (allocated here)
++ * @truelen_p:	on return, the actual on-disk filename length
 + *
 + * Returns 0 and the inode number (which is the cnid of the file
-+ * record); otherwise, return the appropriate error code.
++ * record); otherwise, return the appropriate error code. @truename_p and
++ * @truelen_p get set to the actual name of the directory record (which the
++ * caller must free after use), or left as 0 if @child was an exact match.
 + */
-+int apfs_inode_by_name(struct inode *dir, const struct qstr *child, u64 *ino)
++int apfs_inode_by_name(struct inode *dir, const struct qstr *child, u64 *ino, char **truename_p, int *truelen_p)
 +{
 +	struct super_block *sb = dir->i_sb;
 +	struct apfs_nxsb_info *nxi = APFS_NXI(sb);
-+	struct apfs_query *query;
++	struct apfs_query *query = NULL;
 +	struct apfs_drec drec;
++	char *truename = NULL;
 +	int err = 0;
 +
 +	down_read(&nxi->nx_big_sem);
 +	query = apfs_dentry_lookup(dir, child, &drec);
 +	if (IS_ERR(query)) {
 +		err = PTR_ERR(query);
++		query = NULL;
 +		goto out;
 +	}
 +	*ino = drec.ino;
-+	apfs_free_query(query);
++
++	if (child->len == drec.name_len && memcmp(child->name, drec.name, child->len) == 0) {
++		*truename_p = NULL;
++		*truelen_p = 0;
++	} else {
++		truename = kmalloc(drec.name_len + 1, GFP_KERNEL);
++		if (!truename) {
++			err = -ENOMEM;
++			goto out;
++		}
++		memcpy(truename, drec.name, drec.name_len + 1);
++		*truename_p = truename;
++		*truelen_p = drec.name_len;
++	}
++
 +out:
++	apfs_free_query(query);
 +	up_read(&nxi->nx_big_sem);
 +	return err;
 +}
@@ -5871,6 +5923,7 @@ index 000000000..223c5d0b7
 +		if (err == -ENODATA) /* No more link records */
 +			break;
 +		kfree(*name);
++		*name = NULL;
 +		if (err) {
 +			apfs_err(sb, "query failed for ino 0x%llx", apfs_ino(inode));
 +			goto fail;
@@ -9055,10 +9108,10 @@ index 000000000..46dfdcb69
 +};
 diff --git a/fs/apfs/inode.c b/fs/apfs/inode.c
 new file mode 100644
-index 000000000..6637f5a5c
+index 000000000..a41ea716e
 --- /dev/null
 +++ b/fs/apfs/inode.c
-@@ -0,0 +1,2718 @@
+@@ -0,0 +1,2729 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -9426,7 +9479,7 @@ index 000000000..6637f5a5c
 +	ret = apfs_query_join_transaction(query);
 +	if (ret) {
 +		apfs_err(sb, "query join failed");
-+		return ret;
++		goto out;
 +	}
 +	raw = query->node->object.data;
 +	raw_val = (void *)raw + query->off;
@@ -9515,6 +9568,12 @@ index 000000000..6637f5a5c
 +	ret = apfs_btree_query(sb, &query);
 +	if (ret)
 +		goto out;
++
++	if (query->len < sizeof(*raw_val)) {
++		apfs_err(sb, "bad value length in crypto state record");
++		ret = -EFSCORRUPTED;
++		goto out;
++	}
 +	raw = query->node->object.data;
 +	raw_val = (void *)raw + query->off;
 +
@@ -9524,6 +9583,11 @@ index 000000000..6637f5a5c
 +		goto out;
 +	}
 +
++	if (query->len < sizeof(*raw_val) + pfk_len) {
++		apfs_err(sb, "bad reported crypto state record key length");
++		ret = -EFSCORRUPTED;
++		goto out;
++	}
 +	memcpy(val, raw_val, sizeof(*val) + pfk_len);
 +
 +out:
@@ -15323,10 +15387,10 @@ index 000000000..fdd74ccb8
 +}
 diff --git a/fs/apfs/namei.c b/fs/apfs/namei.c
 new file mode 100644
-index 000000000..4204fadfe
+index 000000000..1aa75fbbb
 --- /dev/null
 +++ b/fs/apfs/namei.c
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,100 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -15342,24 +15406,47 @@ index 000000000..4204fadfe
 +	struct inode *inode = NULL;
 +	u64 ino = 0;
 +	int err;
++	struct dentry *ret = NULL;
++	struct qstr true_qname;
++	char *truename = NULL;
++	int truelen;
 +
 +	if (dentry->d_name.len > APFS_NAME_LEN)
 +		return ERR_PTR(-ENAMETOOLONG);
 +
-+	err = apfs_inode_by_name(dir, &dentry->d_name, &ino);
-+	if (err && err != -ENODATA) {
++	err = apfs_inode_by_name(dir, &dentry->d_name, &ino, &truename, &truelen);
++	if (err == -ENODATA) {
++		/*
++		 * Don't cache negative dentries, otherwise there would be
++		 * trouble when an actual file gets created with a different
++		 * name but the same normalization.
++		 */
++		return NULL;
++	}
++	if (err) {
 +		apfs_err(dir->i_sb, "inode lookup by name failed");
 +		return ERR_PTR(err);
 +	}
 +
-+	if (!err) {
-+		inode = apfs_iget(dir->i_sb, ino);
-+		if (IS_ERR(inode)) {
-+			apfs_err(dir->i_sb, "iget failed");
-+			return ERR_CAST(inode);
-+		}
++	inode = apfs_iget(dir->i_sb, ino);
++	if (IS_ERR(inode)) {
++		kfree(truename);
++		apfs_err(dir->i_sb, "iget failed");
++		return ERR_CAST(inode);
 +	}
-+
++	/*
++	 * Always cache the actual on-disk name instead of whatever
++	 * normalization got requested by the user, because the cached name
++	 * could get written to disk in the future (for example when this file
++	 * becomes a rename target, or when it gets a hard link).
++	 */
++	if (truename) {
++		true_qname.name = truename;
++		true_qname.len = truelen;
++		ret = d_add_ci(dentry, inode, &true_qname);
++		kfree(truename);
++		return ret;
++	}
 +	return d_splice_alias(inode, dentry);
 +}
 +
@@ -15404,81 +15491,12 @@ index 000000000..4204fadfe
 +	.setattr	= apfs_setattr,
 +	.update_time	= apfs_update_time,
 +};
-+
-+static int apfs_dentry_hash(const struct dentry *dir, struct qstr *child)
-+{
-+	struct apfs_unicursor cursor;
-+	unsigned long hash;
-+	bool case_fold = apfs_is_case_insensitive(dir->d_sb);
-+
-+	if (!apfs_is_normalization_insensitive(dir->d_sb))
-+		return 0;
-+
-+	apfs_init_unicursor(&cursor, child->name, child->len);
-+	hash = init_name_hash(dir);
-+
-+	while (1) {
-+		int i;
-+		unicode_t utf32;
-+
-+		utf32 = apfs_normalize_next(&cursor, case_fold);
-+		if (!utf32)
-+			break;
-+
-+		/* Hash the unicode character one byte at a time */
-+		for (i = 0; i < 4; ++i) {
-+			hash = partial_name_hash((u8)utf32, hash);
-+			utf32 = utf32 >> 8;
-+		}
-+	}
-+	child->hash = end_name_hash(hash);
-+
-+	/* TODO: return error instead of truncating invalid UTF-8? */
-+	return 0;
-+}
-+
-+static int apfs_dentry_compare(const struct dentry *dentry, unsigned int len,
-+			       const char *str, const struct qstr *name)
-+{
-+	return apfs_filename_cmp(dentry->d_sb, name->name, name->len, str, len);
-+}
-+
-+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 14, 0)
-+static int apfs_dentry_revalidate(struct dentry *dentry, unsigned int flags)
-+#else
-+static int apfs_dentry_revalidate(struct inode *dir, const struct qstr *name, struct dentry *dentry, unsigned int flags)
-+#endif
-+{
-+	struct super_block *sb = dentry->d_sb;
-+
-+	if (flags & LOOKUP_RCU)
-+		return -ECHILD;
-+
-+	/*
-+	 * If we want to create a link with a name that normalizes to the same
-+	 * as an existing negative dentry, then we first need to invalidate the
-+	 * dentry; otherwise it would keep the existing name.
-+	 */
-+	if (d_really_is_positive(dentry))
-+		return 1;
-+	if (!apfs_is_case_insensitive(sb) && !apfs_is_normalization_insensitive(sb))
-+		return 1;
-+	if (flags & (LOOKUP_CREATE | LOOKUP_RENAME_TARGET))
-+		return 0;
-+	return 1;
-+}
-+
-+const struct dentry_operations apfs_dentry_operations = {
-+	.d_revalidate	= apfs_dentry_revalidate,
-+	.d_hash		= apfs_dentry_hash,
-+	.d_compare	= apfs_dentry_compare,
-+};
 diff --git a/fs/apfs/node.c b/fs/apfs/node.c
 new file mode 100644
-index 000000000..cc332da43
+index 000000000..a3c17f664
 --- /dev/null
 +++ b/fs/apfs/node.c
-@@ -0,0 +1,2069 @@
+@@ -0,0 +1,2073 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -15872,8 +15890,10 @@ index 000000000..cc332da43
 +		}
 +		eph_info = &nxi->nx_eph_list[nxi->nx_eph_count++];
 +		eph_info->object = kzalloc(sb->s_blocksize, GFP_KERNEL);
-+		if (!eph_info->object)
++		if (!eph_info->object) {
++			nxi->nx_eph_count--;
 +			return ERR_PTR(-ENOMEM);
++		}
 +		eph_info->size = sb->s_blocksize;
 +		oid = eph_info->oid = le64_to_cpu(msb_raw->nx_next_oid);
 +		le64_add_cpu(&msb_raw->nx_next_oid, 1);
@@ -15933,10 +15953,12 @@ index 000000000..cc332da43
 +	return node;
 +
 +fail:
-+	if (storage == APFS_OBJ_EPHEMERAL)
++	if (storage == APFS_OBJ_EPHEMERAL) {
 +		kfree(raw);
-+	else
++		nxi->nx_eph_count--;
++	} else {
 +		brelse(bh);
++	}
 +	raw = NULL;
 +	bh = NULL;
 +	return ERR_PTR(err);
@@ -20068,10 +20090,10 @@ index 000000000..0ad53d9b4
 +}
 diff --git a/fs/apfs/super.c b/fs/apfs/super.c
 new file mode 100644
-index 000000000..57b550c8a
+index 000000000..d6dd12868
 --- /dev/null
 +++ b/fs/apfs/super.c
-@@ -0,0 +1,2270 @@
+@@ -0,0 +1,2265 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -21757,11 +21779,6 @@ index 000000000..57b550c8a
 +		goto failed_cat;
 +
 +	sb->s_op = &apfs_sops;
-+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
-+	set_default_d_op(sb, &apfs_dentry_operations);
-+#else
-+	sb->s_d_op = &apfs_dentry_operations;
-+#endif
 +	sb->s_xattr = apfs_xattr_handlers;
 +	sb->s_maxbytes = MAX_LFS_FILESIZE;
 +	sb->s_time_gran = 1; /* Nanosecond granularity */
@@ -22344,10 +22361,10 @@ index 000000000..57b550c8a
 +module_exit(exit_apfs_fs)
 diff --git a/fs/apfs/symlink.c b/fs/apfs/symlink.c
 new file mode 100644
-index 000000000..be4f9df8f
+index 000000000..332d25b7b
 --- /dev/null
 +++ b/fs/apfs/symlink.c
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,78 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -22375,12 +22392,10 @@ index 000000000..be4f9df8f
 +	int err;
 +	int size;
 +
-+	down_read(&nxi->nx_big_sem);
++	if (!dentry)
++		return ERR_PTR(-ECHILD);
 +
-+	if (!dentry) {
-+		err = -ECHILD;
-+		goto fail;
-+	}
++	down_read(&nxi->nx_big_sem);
 +
 +	size = __apfs_xattr_get(inode, APFS_XATTR_NAME_SYMLINK,
 +				NULL /* buffer */, 0 /* size */);
@@ -22430,10 +22445,10 @@ index 000000000..be4f9df8f
 +};
 diff --git a/fs/apfs/transaction.c b/fs/apfs/transaction.c
 new file mode 100644
-index 000000000..d20010f60
+index 000000000..f04726ad1
 --- /dev/null
 +++ b/fs/apfs/transaction.c
-@@ -0,0 +1,1059 @@
+@@ -0,0 +1,1063 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2019 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -22748,6 +22763,10 @@ index 000000000..d20010f60
 +	desc_index = le32_to_cpu(raw_sb->nx_xp_desc_index);
 +	desc_blks = le32_to_cpu(raw_sb->nx_xp_desc_blocks);
 +	desc_len = le32_to_cpu(raw_sb->nx_xp_desc_len);
++	if (desc_len == 0 || desc_blks == 0) {
++		apfs_err(sb, "the checkpoint descriptor area seems empty");
++		return -EFSCORRUPTED;
++	}
 +
 +	/* Last block in the area is superblock; the rest are mapping blocks */
 +	for (i = 0; i < desc_len - 1; ++i) {
