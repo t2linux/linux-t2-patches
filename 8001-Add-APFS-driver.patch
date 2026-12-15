@@ -1,7 +1,7 @@
-From 15106d85d2950965bb4caee34d73acc8d7c8ee9d Mon Sep 17 00:00:00 2001
+From 4f8824fa9c6aec1cafbf7a329927a7e1861c1bda Mon Sep 17 00:00:00 2001
 From: "github-actions[bot]"
  <41898282+github-actions[bot]@users.noreply.github.com>
-Date: Sat, 12 Dec 2026 09:52:30 +0000
+Date: Tue, 15 Dec 2026 14:19:17 +0000
 Subject: [PATCH] Add APFS driver
 
 ---
@@ -9,11 +9,11 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/apfs.h                    | 1383 +++++++++++++
  fs/apfs/apfs_raw.h                | 1570 ++++++++++++++
  fs/apfs/btree.c                   | 1174 +++++++++++
- fs/apfs/compress.c                |  507 +++++
+ fs/apfs/compress.c                |  519 +++++
  fs/apfs/dir.c                     | 1539 ++++++++++++++
  fs/apfs/extents.c                 | 2382 ++++++++++++++++++++++
  fs/apfs/file.c                    |  400 ++++
- fs/apfs/inode.c                   | 2729 +++++++++++++++++++++++++
+ fs/apfs/inode.c                   | 2739 +++++++++++++++++++++++++
  fs/apfs/key.c                     |  337 +++
  fs/apfs/libzbitmap.c              |  442 ++++
  fs/apfs/libzbitmap.h              |   31 +
@@ -33,13 +33,13 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/spaceman.c                | 1498 ++++++++++++++
  fs/apfs/super.c                   | 2265 +++++++++++++++++++++
  fs/apfs/symlink.c                 |   78 +
- fs/apfs/transaction.c             | 1063 ++++++++++
+ fs/apfs/transaction.c             | 1069 ++++++++++
  fs/apfs/unicode.c                 | 3156 +++++++++++++++++++++++++++++
  fs/apfs/unicode.h                 |   27 +
  fs/apfs/version.h                 |    1 +
  fs/apfs/xattr.c                   |  923 +++++++++
  fs/apfs/xfield.c                  |  171 ++
- 34 files changed, 27541 insertions(+)
+ 34 files changed, 27569 insertions(+)
  create mode 100644 fs/apfs/Makefile
  create mode 100644 fs/apfs/apfs.h
  create mode 100644 fs/apfs/apfs_raw.h
@@ -111,7 +111,7 @@ index 000000000..2bafc31f1
 +	make -C $(KERNEL_DIR) M=$(PWD) clean
 diff --git a/fs/apfs/apfs.h b/fs/apfs/apfs.h
 new file mode 100644
-index 000000000..9cde7f89c
+index 000000000..20ccf3191
 --- /dev/null
 +++ b/fs/apfs/apfs.h
 @@ -0,0 +1,1383 @@
@@ -1135,7 +1135,7 @@ index 000000000..9cde7f89c
 +extern int apfs_unlink(struct inode *dir, struct dentry *dentry);
 +extern int apfs_rmdir(struct inode *dir, struct dentry *dentry);
 +extern int apfs_delete_orphan_link(struct inode *inode);
-+extern u64 apfs_any_orphan_ino(struct super_block *sb, u64 *ino_p);
++extern int apfs_any_orphan_ino(struct super_block *sb, u64 *ino_p);
 +
 +/* extents.c */
 +extern int apfs_extent_from_query(struct apfs_query *query,
@@ -4256,10 +4256,10 @@ index 000000000..e0b4c2998
 +}
 diff --git a/fs/apfs/compress.c b/fs/apfs/compress.c
 new file mode 100644
-index 000000000..25f1ab884
+index 000000000..99e81a43d
 --- /dev/null
 +++ b/fs/apfs/compress.c
-@@ -0,0 +1,507 @@
+@@ -0,0 +1,519 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2020 Corellium LLC
@@ -4490,6 +4490,18 @@ index 000000000..25f1ab884
 +
 +	if (csize == 0) {
 +		apfs_err(sb, "compressed block has no data");
++		return -EFSCORRUPTED;
++	}
++	if (csize >= APFS_COMPRESS_BLOCK << 3) {
++		/*
++		 * Avoid putting too much pressure on kvmalloc() if the
++		 * filesystem is malicious. I don't know the actual maximum
++		 * size of the compressed blocks but it wouldn't make sense for
++		 * them to be more than a few bytes bigger than their
++		 * decompression. This arbitrary bound should be way more than
++		 * enough.
++		 */
++		apfs_err(sb, "compressed block is suspiciously large");
 +		return -EFSCORRUPTED;
 +	}
 +	cdata = kvmalloc(csize, GFP_KERNEL);
@@ -4769,7 +4781,7 @@ index 000000000..25f1ab884
 +}
 diff --git a/fs/apfs/dir.c b/fs/apfs/dir.c
 new file mode 100644
-index 000000000..38ec44941
+index 000000000..4d73a13ac
 --- /dev/null
 +++ b/fs/apfs/dir.c
 @@ -0,0 +1,1539 @@
@@ -6260,7 +6272,7 @@ index 000000000..38ec44941
 + * Returns 0 on success, or a negative error code in case of failure, which may
 + * be -ENODATA if there are no orphan files.
 + */
-+u64 apfs_any_orphan_ino(struct super_block *sb, u64 *ino_p)
++int apfs_any_orphan_ino(struct super_block *sb, u64 *ino_p)
 +{
 +	struct apfs_sb_info *sbi = APFS_SB(sb);
 +	struct apfs_query *query = NULL;
@@ -9108,10 +9120,10 @@ index 000000000..46dfdcb69
 +};
 diff --git a/fs/apfs/inode.c b/fs/apfs/inode.c
 new file mode 100644
-index 000000000..a41ea716e
+index 000000000..4d59dc04e
 --- /dev/null
 +++ b/fs/apfs/inode.c
-@@ -0,0 +1,2729 @@
+@@ -0,0 +1,2739 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -9482,6 +9494,11 @@ index 000000000..a41ea716e
 +		goto out;
 +	}
 +	raw = query->node->object.data;
++	if (query->len < sizeof(*raw_val)) {
++		apfs_err(sb, "bad reported crypto state record key length");
++		ret = -EFSCORRUPTED;
++		goto out;
++	}
 +	raw_val = (void *)raw + query->off;
 +
 +	le32_add_cpu(&raw_val->refcnt, delta);
@@ -9526,6 +9543,11 @@ index 000000000..a41ea716e
 +		goto out;
 +	}
 +	raw = query->node->object.data;
++	if (query->len < sizeof(*raw_val)) {
++		apfs_err(sb, "bad reported crypto state record key length");
++		ret = -EFSCORRUPTED;
++		goto out;
++	}
 +	raw_val = (void *)raw + query->off;
 +
 +	new_val->refcnt = raw_val->refcnt;
@@ -22445,10 +22467,10 @@ index 000000000..332d25b7b
 +};
 diff --git a/fs/apfs/transaction.c b/fs/apfs/transaction.c
 new file mode 100644
-index 000000000..f04726ad1
+index 000000000..49963c157
 --- /dev/null
 +++ b/fs/apfs/transaction.c
-@@ -0,0 +1,1063 @@
+@@ -0,0 +1,1069 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2019 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -22728,6 +22750,7 @@ index 000000000..f04726ad1
 +		}
 +	}
 +
++	err = 0;
 +out:
 +	brelse(bh);
 +	cpm = NULL;
@@ -22750,15 +22773,6 @@ index 000000000..f04726ad1
 +	u32 desc_index, desc_blks, desc_len, i;
 +	int err;
 +
-+	if (nxi->nx_eph_list) {
-+		apfs_alert(sb, "attempt to reread ephemeral object list");
-+		return -EFSCORRUPTED;
-+	}
-+	nxi->nx_eph_list = kzalloc(APFS_EPHEMERAL_LIST_SIZE, GFP_KERNEL);
-+	if (!nxi->nx_eph_list)
-+		return -ENOMEM;
-+	nxi->nx_eph_count = 0;
-+
 +	desc_base = le64_to_cpu(raw_sb->nx_xp_desc_base);
 +	desc_index = le32_to_cpu(raw_sb->nx_xp_desc_index);
 +	desc_blks = le32_to_cpu(raw_sb->nx_xp_desc_blocks);
@@ -22767,6 +22781,15 @@ index 000000000..f04726ad1
 +		apfs_err(sb, "the checkpoint descriptor area seems empty");
 +		return -EFSCORRUPTED;
 +	}
++
++	if (nxi->nx_eph_list) {
++		apfs_alert(sb, "attempt to reread ephemeral object list");
++		return -EFSCORRUPTED;
++	}
++	nxi->nx_eph_list = kzalloc(APFS_EPHEMERAL_LIST_SIZE, GFP_KERNEL);
++	if (!nxi->nx_eph_list)
++		return -ENOMEM;
++	nxi->nx_eph_count = 0;
 +
 +	/* Last block in the area is superblock; the rest are mapping blocks */
 +	for (i = 0; i < desc_len - 1; ++i) {
@@ -23064,6 +23087,11 @@ index 000000000..f04726ad1
 +	 */
 +	desc_limit = desc_blks >> 2;
 +	data_limit = data_blks >> 2;
++
++	if (!desc_blks || !data_blks) {
++		apfs_err(sb, "checkpoint area seems to have no blocks");
++		return -EFSCORRUPTED;
++	}
 +
 +	for (i = 0; i < nxi->nx_eph_count; ++i) {
 +		if (data_len == data_limit) {
