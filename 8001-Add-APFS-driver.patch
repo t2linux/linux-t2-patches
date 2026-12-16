@@ -1,7 +1,7 @@
-From 4f8824fa9c6aec1cafbf7a329927a7e1861c1bda Mon Sep 17 00:00:00 2001
+From 09e58ce1c491b7f35c7f08d11cc1aa61df2b6722 Mon Sep 17 00:00:00 2001
 From: "github-actions[bot]"
  <41898282+github-actions[bot]@users.noreply.github.com>
-Date: Tue, 15 Dec 2026 14:19:17 +0000
+Date: Wed, 16 Dec 2026 08:46:56 +0000
 Subject: [PATCH] Add APFS driver
 
 ---
@@ -27,7 +27,7 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/lzfse/lzvn_decode_base.h  |   73 +
  fs/apfs/message.c                 |   29 +
  fs/apfs/namei.c                   |  100 +
- fs/apfs/node.c                    | 2073 +++++++++++++++++++
+ fs/apfs/node.c                    | 2081 +++++++++++++++++++
  fs/apfs/object.c                  |  315 +++
  fs/apfs/snapshot.c                |  687 +++++++
  fs/apfs/spaceman.c                | 1498 ++++++++++++++
@@ -39,7 +39,7 @@ Subject: [PATCH] Add APFS driver
  fs/apfs/version.h                 |    1 +
  fs/apfs/xattr.c                   |  923 +++++++++
  fs/apfs/xfield.c                  |  171 ++
- 34 files changed, 27569 insertions(+)
+ 34 files changed, 27577 insertions(+)
  create mode 100644 fs/apfs/Makefile
  create mode 100644 fs/apfs/apfs.h
  create mode 100644 fs/apfs/apfs_raw.h
@@ -15515,10 +15515,10 @@ index 000000000..1aa75fbbb
 +};
 diff --git a/fs/apfs/node.c b/fs/apfs/node.c
 new file mode 100644
-index 000000000..a3c17f664
+index 000000000..94e9a2d07
 --- /dev/null
 +++ b/fs/apfs/node.c
-@@ -0,0 +1,2073 @@
+@@ -0,0 +1,2081 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2018 Ernesto A. Fernández <ernesto.mnd.fernandez@gmail.com>
@@ -15537,6 +15537,10 @@ index 000000000..a3c17f664
 + * of records fits in the index. Without this check a crafted filesystem could
 + * pretend to have too many records, and calls to apfs_node_locate_key() and
 + * apfs_node_locate_value() would read beyond the limits of the node.
++ *
++ * Also verifies that the reported key and free areas fit in the block, to
++ * prevent out-of-bound operations when the index gets extended and they keys
++ * need to get moved.
 + */
 +static bool apfs_node_is_valid(struct super_block *sb,
 +			       struct apfs_node *node)
@@ -15545,7 +15549,11 @@ index 000000000..a3c17f664
 +	int index_size = node->key - sizeof(struct apfs_btree_node_phys);
 +	int entry_size;
 +
-+	if (node->key > sb->s_blocksize)
++	/*
++	 * I could just check the value offset, but checking them all makes it
++	 * more clear that there is no risk from integer overflows.
++	 */
++	if (node->key > sb->s_blocksize || node->free > sb->s_blocksize || node->val > sb->s_blocksize)
 +		return false;
 +
 +	entry_size = (apfs_node_has_fixed_kv_size(node)) ?
