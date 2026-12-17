@@ -1,0 +1,81 @@
+From: Justin Carlson <40642470+justcarlson@users.noreply.github.com>
+Subject: [PATCH] ACPI: PM: Clear Apple sleep transition state before S3 device resume
+
+On MacBookPro16,1, _TTS records the sleep state in SLTP. RP01._PS3
+asserts the Wi-Fi reset, but RP01._PS0 releases it only when SLTP is
+zero. The normal _TTS(0) in acpi_pm_end() runs after device resume,
+leaving the BCM4364 Wi-Fi endpoint inaccessible ("Unable to change power
+state from unknown to D0, device inaccessible").
+
+Evaluate _TTS(0) immediately after acpi_leave_sleep_state(), which
+executes _WAK, and before power resources and devices resume. Restrict
+the quirk to S3 and the exact Apple Inc. / MacBookPro16,1 DMI pair.
+Deep pm_test=platform also takes this wake path without entering S3.
+
+Keep the late _TTS(0) fallback for failed transitions. In the inspected
+firmware _TTS only assigns SLTP, so a repeated zero assignment is safe.
+SLTP also gates both Thunderbolt NHI reset methods; their resume paths
+can now execute S0 GPIO/power operations. Other models are not enabled.
+Use acpi_no_early_tts=1 to disable the quirk.
+
+Tested on MacBookPro16,1 (Radeon Pro 5500M, BCM4364): 6 of 6 real deep
+S3 cycles resumed cleanly with Wi-Fi up (RP01 resume ~118 ms), GPU,
+keyboard, trackpad, Touch Bar, sound, and backlight intact. See
+https://github.com/omacom/omarchy/issues/14664.
+
+Signed-off-by: Justin Carlson <40642470+justcarlson@users.noreply.github.com>
+---
+ drivers/acpi/sleep.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/drivers/acpi/sleep.c b/drivers/acpi/sleep.c
+--- a/drivers/acpi/sleep.c
++++ b/drivers/acpi/sleep.c
+@@ -105,6 +105,15 @@
+ EXPORT_SYMBOL_GPL(acpi_target_system_state);
+ 
+ static bool pwr_btn_event_pending;
++static bool apple_early_tts;
++static bool no_early_tts;
++core_param(acpi_no_early_tts, no_early_tts, bool, 0400);
++
++static int __init init_apple_early_tts(const struct dmi_system_id *d)
++{
++	apple_early_tts = true;
++	return 0;
++}
+ 
+ /*
+  * The ACPI specification wants us to save NVS memory regions during hibernation
+@@ -175,6 +184,14 @@
+ 
+ static const struct dmi_system_id acpisleep_dmi_table[] __initconst = {
+ 	{
++		.callback = init_apple_early_tts,
++		.ident = "Apple MacBookPro16,1",
++		.matches = {
++			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Apple Inc."),
++			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "MacBookPro16,1"),
++		},
++	},
++	{
+ 	.callback = init_old_suspend_ordering,
+ 	.ident = "Abit KN9 (nForce4 variant)",
+ 	.matches = {
+@@ -496,6 +513,16 @@
+ 	pr_info("Waking up from system sleep state S%d\n", acpi_state);
+ 	acpi_disable_wakeup_devices(acpi_state);
+ 	acpi_leave_sleep_state(acpi_state);
++
++	/*
++	 * Apple's RP01._PS0 leaves Wi-Fi in reset while _TTS reports S3.
++	 * Clear it after _WAK, before power resources and devices resume.
++	 * Disable this quirk with acpi_no_early_tts=1 on the command line.
++	 */
++	if (acpi_state == ACPI_STATE_S3 && apple_early_tts && !no_early_tts) {
++		acpi_sleep_tts_switch(ACPI_STATE_S0);
++		pr_info("Apple: _TTS(0) before device resume\n");
++	}
+ 
+ 	/* reset firmware waking vector */
+ 	acpi_set_waking_vector(0);
