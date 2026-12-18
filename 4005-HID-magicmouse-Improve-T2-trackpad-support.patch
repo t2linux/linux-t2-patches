@@ -1,0 +1,784 @@
+From 1d6d101c26b366e90c2258c9e8d7286b8d7c66f4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ignacio=20Gallegos=20S=C3=A1nchez?= <igallaecus@gmail.com>
+Date: Thu, 17 Dec 2026 22:20:48 +0100
+Subject: [PATCH] HID: magicmouse: improve T2 trackpad support
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+T2 trackpads send their contacts in a frame with its own layout, and the
+firmware already says which contact is which, whether it is on the
+surface and whether it is a finger, a palm or an edge contact. So far
+the driver read them with the parser of the Apple Silicon trackpads,
+which ignores that information.
+
+Give the T2 trackpads a parser of their own that reads it and passes it
+on to user space.
+
+New:
+
+ - Palm and edge contacts are reported as MT_TOOL_PALM from the firmware
+   classification, so user space can ignore them without guessing.
+ - Slots follow the contact identifier of the firmware instead of
+   tracking contacts by distance.
+ - A contact is reported only while it is on the surface, not while it
+   approaches or after it has lifted.
+ - The coordinate ranges are queried from the device on open, with the
+   per-model table as fallback if the query fails.
+ - Frames are checked against the lengths in their header before they
+   are read.
+
+Fixes and changes to existing code:
+
+ - Touch major and minor are the axes of the contact ellipse in 0.01 mm,
+   not the signal strength, and the resolution is 100 units per mm for
+   every model instead of a value derived from a guessed surface size.
+ - The approach area is no longer advertised; these frames do not carry
+   it.
+ - The button is reported from the frame only, not a second time through
+   hidinput.
+ - The T2 models are kept in one table instead of five lists.
+ - magicmouse_open() closes the device again when it fails, and returns
+   an error for a short dimensions reply.
+ - The dimensions request no longer uses a buffer on the stack.
+ - Updating the range of ABS_X and ABS_Y on open keeps their value.
+ - The "Touch controller was reset" message is rate limited.
+
+Signed-off-by: Ignacio Gallegos Sánchez <igallaecus@gmail.com>
+---
+ drivers/hid/hid-magicmouse.c | 471 ++++++++++++++++++++++++-----------
+ 1 file changed, 331 insertions(+), 140 deletions(-)
+
+diff --git a/drivers/hid/hid-magicmouse.c b/drivers/hid/hid-magicmouse.c
+index 791493754..defffbbd8 100644
+--- a/drivers/hid/hid-magicmouse.c
++++ b/drivers/hid/hid-magicmouse.c
+@@ -64,6 +64,7 @@ MODULE_PARM_DESC(report_undeciphered, "Report undeciphered multi-touch state fie
+ #define SPI_RESET_REPORT_ID 0x60
+ #define MTP_REPORT_ID      0x75
+ #define SENSOR_DIMENSIONS_REPORT_ID 0xd9
++#define SENSOR_DIMENSIONS_REPORT_LEN 32
+ #define USB_BATTERY_TIMEOUT_SEC 60
+ 
+ #define MAX_CONTACTS 16
+@@ -118,104 +119,50 @@ MODULE_PARM_DESC(report_undeciphered, "Report undeciphered multi-touch state fie
+ #define TRACKPAD2_RES_Y \
+ 	((TRACKPAD2_MAX_Y - TRACKPAD2_MIN_Y) / (TRACKPAD2_DIMENSION_Y / 100))
+ 
+-#define J140K_TP_DIMENSION_X (float)12100
+ #define J140K_TP_MIN_X -5318
+ #define J140K_TP_MAX_X 5787
+-#define J140K_TP_RES_X \
+-	((J140K_TP_MAX_X - J140K_TP_MIN_X) / (J140K_TP_DIMENSION_X / 100))
+-#define J140K_TP_DIMENSION_Y (float)8200
+ #define J140K_TP_MIN_Y -157
+ #define J140K_TP_MAX_Y 7102
+-#define J140K_TP_RES_Y \
+-	((J140K_TP_MAX_Y - J140K_TP_MIN_Y) / (J140K_TP_DIMENSION_Y / 100))
+ 
+-#define J132_TP_DIMENSION_X (float)13500
+ #define J132_TP_MIN_X -6243
+ #define J132_TP_MAX_X 6749
+-#define J132_TP_RES_X \
+-	((J132_TP_MAX_X - J132_TP_MIN_X) / (J132_TP_DIMENSION_X / 100))
+-#define J132_TP_DIMENSION_Y (float)8400
+ #define J132_TP_MIN_Y -170
+ #define J132_TP_MAX_Y 7685
+-#define J132_TP_RES_Y \
+-	((J132_TP_MAX_Y - J132_TP_MIN_Y) / (J132_TP_DIMENSION_Y / 100))
+ 
+-#define J680_TP_DIMENSION_X (float)16000
+ #define J680_TP_MIN_X -7456
+ #define J680_TP_MAX_X 7976
+-#define J680_TP_RES_X \
+-	((J680_TP_MAX_X - J680_TP_MIN_X) / (J680_TP_DIMENSION_X / 100))
+-#define J680_TP_DIMENSION_Y (float)10000
+ #define J680_TP_MIN_Y -163
+ #define J680_TP_MAX_Y 9283
+-#define J680_TP_RES_Y \
+-	((J680_TP_MAX_Y - J680_TP_MIN_Y) / (J680_TP_DIMENSION_Y / 100))
+ 
+-#define J680_ALT_TP_DIMENSION_X (float)16000
+ #define J680_ALT_TP_MIN_X -7456
+ #define J680_ALT_TP_MAX_X 7976
+-#define J680_ALT_TP_RES_X \
+-	((J680_ALT_TP_MAX_X - J680_ALT_TP_MIN_X) / (J680_ALT_TP_DIMENSION_X / 100))
+-#define J680_ALT_TP_DIMENSION_Y (float)10000
+ #define J680_ALT_TP_MIN_Y -163
+ #define J680_ALT_TP_MAX_Y 9283
+-#define J680_ALT_TP_RES_Y \
+-	((J680_ALT_TP_MAX_Y - J680_ALT_TP_MIN_Y) / (J680_ALT_TP_DIMENSION_Y / 100))
+ 
+-#define J213_TP_DIMENSION_X (float)13500
+ #define J213_TP_MIN_X -6243
+ #define J213_TP_MAX_X 6749
+-#define J213_TP_RES_X \
+-	((J213_TP_MAX_X - J213_TP_MIN_X) / (J213_TP_DIMENSION_X / 100))
+-#define J213_TP_DIMENSION_Y (float)8400
+ #define J213_TP_MIN_Y -170
+ #define J213_TP_MAX_Y 7685
+-#define J213_TP_RES_Y \
+-	((J213_TP_MAX_Y - J213_TP_MIN_Y) / (J213_TP_DIMENSION_Y / 100))
+ 
+-#define J214K_TP_DIMENSION_X (float)13200
+ #define J214K_TP_MIN_X -6046
+ #define J214K_TP_MAX_X 6536
+-#define J214K_TP_RES_X \
+-	((J214K_TP_MAX_X - J214K_TP_MIN_X) / (J214K_TP_DIMENSION_X / 100))
+-#define J214K_TP_DIMENSION_Y (float)8200
+ #define J214K_TP_MIN_Y -164
+ #define J214K_TP_MAX_Y 7439
+-#define J214K_TP_RES_Y \
+-	((J214K_TP_MAX_Y - J214K_TP_MIN_Y) / (J214K_TP_DIMENSION_Y / 100))
+ 
+-#define J223_TP_DIMENSION_X (float)13200
+ #define J223_TP_MIN_X -6046
+ #define J223_TP_MAX_X 6536
+-#define J223_TP_RES_X \
+-	((J223_TP_MAX_X - J223_TP_MIN_X) / (J223_TP_DIMENSION_X / 100))
+-#define J223_TP_DIMENSION_Y (float)8200
+ #define J223_TP_MIN_Y -164
+ #define J223_TP_MAX_Y 7439
+-#define J223_TP_RES_Y \
+-	((J223_TP_MAX_Y - J223_TP_MIN_Y) / (J223_TP_DIMENSION_Y / 100))
+ 
+-#define J230K_TP_DIMENSION_X (float)12100
+ #define J230K_TP_MIN_X -5318
+ #define J230K_TP_MAX_X 5787
+-#define J230K_TP_RES_X \
+-	((J230K_TP_MAX_X - J230K_TP_MIN_X) / (J230K_TP_DIMENSION_X / 100))
+-#define J230K_TP_DIMENSION_Y (float)8200
+ #define J230K_TP_MIN_Y -157
+ #define J230K_TP_MAX_Y 7102
+-#define J230K_TP_RES_Y \
+-	((J230K_TP_MAX_Y - J230K_TP_MIN_Y) / (J230K_TP_DIMENSION_Y / 100))
+ 
+-#define J152F_TP_DIMENSION_X (float)16000
+ #define J152F_TP_MIN_X -7456
+ #define J152F_TP_MAX_X 7976
+-#define J152F_TP_RES_X \
+-	((J152F_TP_MAX_X - J152F_TP_MIN_X) / (J152F_TP_DIMENSION_X / 100))
+-#define J152F_TP_DIMENSION_Y (float)10000
+ #define J152F_TP_MIN_Y -163
+ #define J152F_TP_MAX_Y 9283
+-#define J152F_TP_RES_Y \
+-	((J152F_TP_MAX_Y - J152F_TP_MIN_Y) / (J152F_TP_DIMENSION_Y / 100))
+ 
+ /* These are fallback values, since the real values will be queried from the device. */
+ #define J314_TP_DIMENSION_X (float)13000
+@@ -231,7 +178,7 @@ MODULE_PARM_DESC(report_undeciphered, "Report undeciphered multi-touch state fie
+ 
+ #define T2_TOUCHPAD_ENTRY(model) \
+ 	{ USB_DEVICE_ID_APPLE_WELLSPRINGT2_##model, model##_TP_MIN_X, model##_TP_MIN_Y, \
+-model##_TP_MAX_X, model##_TP_MAX_Y, model##_TP_RES_X, model##_TP_RES_Y }
++model##_TP_MAX_X, model##_TP_MAX_Y }
+ 
+ #define INTERNAL_TP_MAX_FINGER_ORIENTATION 16384
+ 
+@@ -246,6 +193,10 @@ struct magicmouse_input_ops {
+  * @input: Input device through which we report events.
+  * @quirks: Currently unused.
+  * @query_dimensions: Whether to query and update dimensions on first open
++ * @dim_res: Position and contact size units per mm, if fixed by the protocol
++ *	and set up with the input device; 0 to derive the position resolution
++ *	from the queried dimensions. When set, a failed query keeps the
++ *	built-in ranges.
+  * @ntouches: Number of touches in most recent touch report.
+  * @scroll_accel: Number of consecutive scroll motions.
+  * @scroll_jiffies: Time of last scroll motion.
+@@ -261,6 +212,7 @@ struct magicmouse_sc {
+ 	struct input_dev *input;
+ 	unsigned long quirks;
+ 	bool query_dimensions;
++	unsigned int dim_res;
+ 
+ 	int ntouches;
+ 	int scroll_accel;
+@@ -291,6 +243,20 @@ static inline int le16_to_int(__le16 x)
+ 	return (signed short)le16_to_cpu(x);
+ }
+ 
++/*
++ * Give a pointer emulation axis the range of the MT axis it follows, as
++ * input_mt_init_slots() does, but keep its current value: the device may
++ * already be in use.
++ */
++static void magicmouse_copy_abs_range(struct input_dev *input,
++				      unsigned int dst, unsigned int src)
++{
++	input_set_abs_params(input, dst, input_abs_get_min(input, src),
++			     input_abs_get_max(input, src), 0,
++			     input_abs_get_flat(input, src));
++	input_abs_set_res(input, dst, input_abs_get_res(input, src));
++}
++
+ static int magicmouse_open(struct input_dev *dev)
+ {
+ 	struct hid_device *hdev = input_get_drvdata(dev);
+@@ -315,7 +281,7 @@ static int magicmouse_open(struct input_dev *dev)
+ 		ret = magicmouse_enable_multitouch(hdev);
+ 		if (ret != -EIO && ret < 0) {
+ 			hid_err(hdev, "unable to request touch data (%d)\n", ret);
+-			return ret;
++			goto err_close;
+ 		}
+ 		if (ret == -EIO && (hdev->product == USB_DEVICE_ID_APPLE_MAGICMOUSE2 ||
+ 				hdev->product == USB_DEVICE_ID_APPLE_MAGICMOUSE2_USBC)) {
+@@ -332,7 +298,7 @@ static int magicmouse_open(struct input_dev *dev)
+ 	 */
+ 	if (msc->query_dimensions) {
+ 		struct input_dev *input = msc->input;
+-		u8 buf[32];
++		u8 *buf;
+ 		struct {
+ 			__le32 width;
+ 			__le32 height;
+@@ -343,13 +309,36 @@ static int magicmouse_open(struct input_dev *dev)
+ 		} dim;
+ 		uint32_t x_span, y_span;
+ 
+-		ret = hid_hw_raw_request(hdev, SENSOR_DIMENSIONS_REPORT_ID, buf, sizeof(buf), HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
+-		if (ret < (int)(1 + sizeof(dim))) {
+-			hid_err(hdev, "unable to request dimensions (%d)\n", ret);
+-			return ret;
++		/* the transport may DMA into the buffer: not on the stack */
++		buf = kzalloc(SENSOR_DIMENSIONS_REPORT_LEN, GFP_KERNEL);
++		if (!buf) {
++			ret = -ENOMEM;
++			goto err_close;
+ 		}
+ 
+-		memcpy(&dim, buf + 1, sizeof(dim));
++		ret = hid_hw_raw_request(hdev, SENSOR_DIMENSIONS_REPORT_ID, buf,
++					 SENSOR_DIMENSIONS_REPORT_LEN,
++					 HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
++		/* On USB the reply starts with the ID of the report. */
++		if (ret > 0 && hdev->bus == BUS_USB &&
++		    buf[0] != SENSOR_DIMENSIONS_REPORT_ID)
++			ret = -EPROTO;
++		if (ret >= (int)(1 + sizeof(dim)))
++			memcpy(&dim, buf + 1, sizeof(dim));
++		kfree(buf);
++
++		if (ret < (int)(1 + sizeof(dim))) {
++			if (ret >= 0)
++				ret = -EIO;
++			goto err_dimensions;
++		}
++
++		if (le16_to_int(dim.min_x) >= le16_to_int(dim.max_x) ||
++		    le16_to_int(dim.min_y) >= le16_to_int(dim.max_y) ||
++		    (!msc->dim_res && (!dim.width || !dim.height))) {
++			ret = -EINVAL;
++			goto err_dimensions;
++		}
+ 
+ 		/* finger position */
+ 		input_set_abs_params(input, ABS_MT_POSITION_X,
+@@ -360,18 +349,32 @@ static int magicmouse_open(struct input_dev *dev)
+ 		x_span = le16_to_int(dim.max_x) - le16_to_int(dim.min_x);
+ 		y_span = le16_to_int(dim.max_y) - le16_to_int(dim.min_y);
+ 
+-		/* X/Y resolution */
+-		input_abs_set_res(input, ABS_MT_POSITION_X, 100 * x_span / le32_to_cpu(dim.width) );
+-		input_abs_set_res(input, ABS_MT_POSITION_Y, 100 * y_span / le32_to_cpu(dim.height) );
++		/* X/Y resolution, unless fixed by the protocol */
++		if (!msc->dim_res) {
++			input_abs_set_res(input, ABS_MT_POSITION_X,
++					  100 * x_span / le32_to_cpu(dim.width));
++			input_abs_set_res(input, ABS_MT_POSITION_Y,
++					  100 * y_span / le32_to_cpu(dim.height));
++		}
+ 
+-		/* copy info, as input_mt_init_slots() does */
+-		dev->absinfo[ABS_X] = dev->absinfo[ABS_MT_POSITION_X];
+-		dev->absinfo[ABS_Y] = dev->absinfo[ABS_MT_POSITION_Y];
++		magicmouse_copy_abs_range(input, ABS_X, ABS_MT_POSITION_X);
++		magicmouse_copy_abs_range(input, ABS_Y, ABS_MT_POSITION_Y);
+ 
+ 		msc->query_dimensions = false;
+ 	}
+ 
+ 	return 0;
++
++err_dimensions:
++	if (msc->dim_res) {
++		hid_warn(hdev, "invalid dimensions (%d), using defaults\n", ret);
++		msc->query_dimensions = false;
++		return 0;
++	}
++	hid_err(hdev, "unable to get dimensions (%d)\n", ret);
++err_close:
++	hid_hw_close(hdev);
++	return ret;
+ }
+ 
+ static void magicmouse_close(struct input_dev *dev)
+@@ -936,7 +939,7 @@ static int magicmouse_raw_event_spi(struct hid_device *hdev,
+ 		return 0;
+ 
+ 	if (data[0] == SPI_RESET_REPORT_ID) {
+-		hid_info(hdev, "Touch controller was reset, re-enabling touch mode\n");
++		hid_info_ratelimited(hdev, "Touch controller was reset, re-enabling touch mode\n");
+ 		schedule_delayed_work(&msc->work, msecs_to_jiffies(10));
+ 		return 1;
+ 	}
+@@ -947,18 +950,190 @@ static int magicmouse_raw_event_spi(struct hid_device *hdev,
+ 	return magicmouse_raw_event_mtp(hdev, report, data + hdr_sz, size - hdr_sz);
+ }
+ 
++/*
++ * T2 trackpad frames. After the 8-byte mouse report, report 0x02 carries a
++ * frame: a header that gives the length of each block that follows, an
++ * extra block, and one record per contact.
++ */
++
++/**
++ * struct t2_frame_header - start of a T2 trackpad frame
++ *
++ * @format:		frame format, 0x75
++ * @sequence:		frame counter
++ * @header_len:		length of the whole header, at least this struct
++ * @version:		header version
++ * @timestamp:		device time, in ms
++ * @unknown1:		unknown
++ * @content:		blocks present: T2_FRAME_CONTACTS, ...
++ * @extra_len:		length of the block after the header
++ * @contact_len:	length of the contact block, num_contacts records
++ * @unknown2:		unknown
++ * @num_contacts:	number of contact records
++ * @buttons:		bit 0: button pressed
++ */
++struct t2_frame_header {
++	u8 format;
++	u8 sequence;
++	u8 header_len;
++	u8 version;
++	__le32 timestamp;
++	u8 unknown1[4];
++	__le16 content;
++	__le16 extra_len;
++	__le16 contact_len;
++	u8 unknown2[4];
++	u8 num_contacts;
++	u8 buttons;
++} __packed;
++static_assert(sizeof(struct t2_frame_header) == 24);
++
++/* The frame has a contact block, possibly empty. */
++#define T2_FRAME_CONTACTS	BIT(1)
++
++/* Identities 1-5 are fingers (thumb to little finger), 0 unidentified. */
++#define T2_IDENTITY_LAST_FINGER	5
++
++/* Path stages in which the contact is on the surface. */
++#define T2_PATH_MAKE_TOUCH	3
++#define T2_PATH_TOUCHING	4
++#define T2_PATH_BREAK_TOUCH	5
++
++/**
++ * struct t2_contact - contact record of a T2 trackpad frame
++ *
++ * @path_id:		identifier of the contact, stable while it lasts
++ * @stage:		path stage: approaching, touching, lifting, ...
++ * @identity:		firmware classification: finger, palm, edge contact
++ * @hand:		firmware hand estimate, unused
++ * @abs_x:		X position, 0.01 mm
++ * @abs_y:		Y position, 0.01 mm, growing away from the user
++ * @vel_x:		X velocity, unused
++ * @vel_y:		Y velocity, unused
++ * @major:		contact ellipse major axis, 0.01 mm
++ * @minor:		contact ellipse minor axis, 0.01 mm
++ * @orientation:	angle of the major axis from X, counterclockwise,
++ *			32768 = 180 degrees
++ * @total:		total signal of the contact, unused
++ * @density:		signal density of the contact, unused
++ * @unused:		zeros
++ * @force:		force on the contact
++ * @flags:		zeros
++ */
++struct t2_contact {
++	u8 path_id;
++	u8 stage;
++	u8 identity;
++	s8 hand;
++	__le16 abs_x;
++	__le16 abs_y;
++	__le16 vel_x;
++	__le16 vel_y;
++	__le16 major;
++	__le16 minor;
++	__le16 orientation;
++	__le16 total;
++	__le16 density;
++	__le16 unused[2];
++	__le16 force;
++	__le16 flags;
++} __packed;
++static_assert(sizeof(struct t2_contact) == 30);
++
++static void magicmouse_report_t2_contact(struct input_dev *input,
++					 const struct t2_contact *c)
++{
++	int slot, tool;
++
++	/* Contacts beyond the number of slots are dropped. */
++	slot = input_mt_get_slot_by_key(input, c->path_id);
++	if (slot < 0)
++		return;
++
++	/*
++	 * Keep unidentified contacts (0) usable as fingers. The firmware
++	 * may change identity mid-contact, so classify each frame. Treat
++	 * palms (6-11), edge contacts (12-14) and higher, unknown values
++	 * as palms to avoid moving the pointer.
++	 */
++	tool = c->identity <= T2_IDENTITY_LAST_FINGER ? MT_TOOL_FINGER
++						      : MT_TOOL_PALM;
++
++	input_mt_slot(input, slot);
++	input_mt_report_slot_state(input, tool, true);
++
++	input_report_abs(input, ABS_MT_TOUCH_MAJOR, le16_to_cpu(c->major));
++	input_report_abs(input, ABS_MT_TOUCH_MINOR, le16_to_cpu(c->minor));
++	input_report_abs(input, ABS_MT_ORIENTATION,
++			 INTERNAL_TP_MAX_FINGER_ORIENTATION -
++			 le16_to_cpu(c->orientation));
++	input_report_abs(input, ABS_MT_PRESSURE, le16_to_cpu(c->force));
++	input_report_abs(input, ABS_MT_POSITION_X, le16_to_int(c->abs_x));
++	input_report_abs(input, ABS_MT_POSITION_Y, -le16_to_int(c->abs_y));
++}
++
+ static int magicmouse_raw_event_t2(struct hid_device *hdev,
+ 		struct hid_report *report, u8 *data, int size)
+ {
++	struct magicmouse_sc *msc = hid_get_drvdata(hdev);
++	struct input_dev *input = msc->input;
+ 	const size_t hdr_sz = sizeof(struct tp_mouse_report);
++	const struct t2_frame_header *hdr;
++	const struct t2_contact *c;
++	const u8 *frame;
++	unsigned int frame_len, contacts_off, contact_len, i;
++	bool has_contacts;
+ 
+-	if (!size)
++	if (size < hdr_sz || data[0] != TRACKPAD2_USB_REPORT_ID)
+ 		return 0;
+ 
+-	if (data[0] != TRACKPAD2_USB_REPORT_ID || size < hdr_sz)
++	frame = data + hdr_sz;
++	frame_len = size - hdr_sz;
++
++	hdr = (const struct t2_frame_header *)frame;
++	if (frame_len < sizeof(*hdr) || hdr->format != MTP_REPORT_ID ||
++	    hdr->header_len < sizeof(*hdr))
+ 		return 0;
+ 
+-	return magicmouse_raw_event_mtp(hdev, report, data + hdr_sz, size - hdr_sz);
++	contacts_off = hdr->header_len + le16_to_cpu(hdr->extra_len);
++	contact_len = le16_to_cpu(hdr->contact_len);
++	if (contacts_off + contact_len > frame_len)
++		return 0;
++
++	/*
++	 * The contact block must hold exactly the records the header counts,
++	 * and be empty if it counts none. The header could describe shorter
++	 * records, but the MacBookPro16,1 trackpad only sends 30-byte ones.
++	 */
++	if (contact_len != hdr->num_contacts * sizeof(*c))
++		return 0;
++
++	/*
++	 * A frame without a contact block says nothing about the contacts,
++	 * unlike an empty one, which ends them all.
++	 */
++	has_contacts = le16_to_cpu(hdr->content) & T2_FRAME_CONTACTS;
++	if (!has_contacts && hdr->num_contacts)
++		return 0;
++
++	if (has_contacts) {
++		for (i = 0; i < hdr->num_contacts; i++) {
++			c = (const struct t2_contact *)(frame + contacts_off) + i;
++
++			if (c->stage < T2_PATH_MAKE_TOUCH ||
++			    c->stage > T2_PATH_BREAK_TOUCH)
++				continue;
++
++			magicmouse_report_t2_contact(input, c);
++		}
++
++		input_mt_sync_frame(input);
++	}
++
++	input_report_key(input, BTN_MOUSE, hdr->buttons & 1);
++	input_sync(input);
++
++	return 1;
+ }
+ 
+ static int magicmouse_event(struct hid_device *hdev, struct hid_field *field,
+@@ -980,6 +1155,16 @@ static int magicmouse_event(struct hid_device *hdev, struct hid_field *field,
+ 		 */
+ 		return 1;
+ 	}
++
++	/*
++	 * The T2 frame parser reports the button from the frame header.
++	 * Keep hidinput from reporting it again from the mouse part of the
++	 * same report.
++	 */
++	if (msc->input_ops.raw_event == magicmouse_raw_event_t2 &&
++	    field->report->id == TRACKPAD2_USB_REPORT_ID)
++		return 1;
++
+ 	return 0;
+ }
+ 
+@@ -1175,8 +1360,6 @@ struct magicmouse_t2_properties {
+ 	int min_y;
+ 	int max_x;
+ 	int max_y;
+-	int res_x;
+-	int res_y;
+ };
+ 
+ static const struct magicmouse_t2_properties magicmouse_t2_configs[] = {
+@@ -1191,13 +1374,27 @@ static const struct magicmouse_t2_properties magicmouse_t2_configs[] = {
+ 	T2_TOUCHPAD_ENTRY(J152F),
+ };
+ 
++/* The properties of a T2 trackpad, or NULL for any other device. */
++static const struct magicmouse_t2_properties *
++magicmouse_t2_properties(struct hid_device *hdev)
++{
++	if (hdev->bus != BUS_USB || hdev->vendor != USB_VENDOR_ID_APPLE)
++		return NULL;
++
++	for (size_t i = 0; i < ARRAY_SIZE(magicmouse_t2_configs); i++) {
++		if (magicmouse_t2_configs[i].id == hdev->product)
++			return &magicmouse_t2_configs[i];
++	}
++
++	return NULL;
++}
++
+ static int magicmouse_setup_input_int_tpd(struct input_dev *input,
+ 					  struct hid_device *hdev, int min_x, int min_y,
+ 					  int max_x, int max_y, int res_x, int res_y,
+-					  bool query_dimensions)
++					  unsigned int mt_flags, bool query_dimensions)
+ {
+ 	int error;
+-	int mt_flags = 0;
+ 	struct magicmouse_sc *msc = hid_get_drvdata(hdev);
+ 
+ 	__set_bit(INPUT_PROP_BUTTONPAD, input->propbit);
+@@ -1208,8 +1405,6 @@ static int magicmouse_setup_input_int_tpd(struct input_dev *input,
+ 	__clear_bit(REL_X, input->relbit);
+ 	__clear_bit(REL_Y, input->relbit);
+ 
+-	mt_flags = INPUT_MT_POINTER | INPUT_MT_DROP_UNUSED | INPUT_MT_TRACK;
+-
+ 	/* finger touch area */
+ 	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 5000, 0, 0);
+ 	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, 5000, 0, 0);
+@@ -1283,7 +1478,9 @@ static int magicmouse_setup_input_mtp(struct input_dev *input,
+ 	int ret = magicmouse_setup_input_int_tpd(input, hdev, J314_TP_MIN_X,
+ 						 J314_TP_MIN_Y, J314_TP_MAX_X,
+ 						 J314_TP_MAX_Y, J314_TP_RES_X,
+-						 J314_TP_RES_Y, true);
++						 J314_TP_RES_Y, INPUT_MT_POINTER |
++						 INPUT_MT_DROP_UNUSED |
++						 INPUT_MT_TRACK, true);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1296,7 +1493,9 @@ static int magicmouse_setup_input_spi(struct input_dev *input,
+ 	int ret = magicmouse_setup_input_int_tpd(input, hdev, J314_TP_MIN_X,
+ 						 J314_TP_MIN_Y, J314_TP_MAX_X,
+ 						 J314_TP_MAX_Y, J314_TP_RES_X,
+-						 J314_TP_RES_Y, true);
++						 J314_TP_RES_Y, INPUT_MT_POINTER |
++						 INPUT_MT_DROP_UNUSED |
++						 INPUT_MT_TRACK, true);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1306,24 +1505,44 @@ static int magicmouse_setup_input_spi(struct input_dev *input,
+ static int magicmouse_setup_input_t2(struct input_dev *input,
+ 				      struct hid_device *hdev)
+ {
+-	int min_x, min_y, max_x, max_y, res_x, res_y;
++	const struct magicmouse_t2_properties *t2 = magicmouse_t2_properties(hdev);
++	struct magicmouse_sc *msc = hid_get_drvdata(hdev);
++	int ret;
+ 
+-	for (size_t i = 0; i < ARRAY_SIZE(magicmouse_t2_configs); i++) {
+-		if (magicmouse_t2_configs[i].id == hdev->product) {
+-			min_x = magicmouse_t2_configs[i].min_x;
+-			min_y = magicmouse_t2_configs[i].min_y;
+-			max_x = magicmouse_t2_configs[i].max_x;
+-			max_y = magicmouse_t2_configs[i].max_y;
+-			res_x = magicmouse_t2_configs[i].res_x;
+-			res_y = magicmouse_t2_configs[i].res_y;
+-		}
+-	}
++	if (!t2)
++		return -ENODEV;
+ 
+-	int ret = magicmouse_setup_input_int_tpd(input, hdev, min_x, min_y,
+-						 max_x, max_y, res_x, res_y, false);
++	/*
++	 * Positions and the contact ellipse are in units of 0.01 mm. The
++	 * device reports its coordinate ranges (report 0xd9), queried on
++	 * open; the table above gives them until then, or if that fails.
++	 */
++	msc->dim_res = 100;
++
++	/*
++	 * Slots follow the contact identifiers of the device: no tracking
++	 * by distance.
++	 */
++	ret = magicmouse_setup_input_int_tpd(input, hdev, t2->min_x, t2->min_y,
++					     t2->max_x, t2->max_y, msc->dim_res,
++					     msc->dim_res, INPUT_MT_POINTER |
++					     INPUT_MT_DROP_UNUSED, true);
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The frame gives the contact ellipse in the same unit as the
++	 * position, and no separate approach area.
++	 */
++	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 0xffff, 0, 0);
++	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, 0xffff, 0, 0);
++	input_abs_set_res(input, ABS_MT_TOUCH_MAJOR, msc->dim_res);
++	input_abs_set_res(input, ABS_MT_TOUCH_MINOR, msc->dim_res);
++	__clear_bit(ABS_MT_WIDTH_MAJOR, input->absbit);
++	__clear_bit(ABS_MT_WIDTH_MINOR, input->absbit);
++
++	input_set_abs_params(input, ABS_MT_TOOL_TYPE, 0, MT_TOOL_MAX, 0, 0);
++
+ 	return 0;
+ }
+ 
+@@ -1388,15 +1607,6 @@ static int magicmouse_enable_multitouch(struct hid_device *hdev)
+ 	case SPI_DEVICE_ID_APPLE_MACBOOK_PRO16_2021:
+ 	case USB_DEVICE_ID_APPLE_MAGICTRACKPAD2:
+ 	case USB_DEVICE_ID_APPLE_MAGICTRACKPAD2_USBC:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J140K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J132:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680_ALT:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J213:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J214K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J223:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J230K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J152F:
+ 		switch (hdev->vendor) {
+ 		case BT_VENDOR_ID_APPLE:
+ 			feature_size = sizeof(feature_mt_trackpad2_bt);
+@@ -1413,8 +1623,13 @@ static int magicmouse_enable_multitouch(struct hid_device *hdev)
+ 		feature = feature_mt_mouse2;
+ 		break;
+ 	default:
+-		feature_size = sizeof(feature_mt);
+-		feature = feature_mt;
++		if (magicmouse_t2_properties(hdev)) {
++			feature_size = sizeof(feature_mt_trackpad2_usb);
++			feature = feature_mt_trackpad2_usb;
++		} else {
++			feature_size = sizeof(feature_mt);
++			feature = feature_mt;
++		}
+ 	}
+ 
+ 	buf = kmemdup(feature, feature_size, GFP_KERNEL);
+@@ -1504,6 +1719,7 @@ static void magicmouse_battery_timer_tick(struct timer_list *t)
+ static int magicmouse_probe(struct hid_device *hdev,
+ 	const struct hid_device_id *id)
+ {
++	const struct magicmouse_t2_properties *t2 = magicmouse_t2_properties(hdev);
+ 	struct magicmouse_sc *msc;
+ 	struct hid_report *report;
+ 	int ret;
+@@ -1512,20 +1728,8 @@ static int magicmouse_probe(struct hid_device *hdev,
+  	    hdev->type != HID_TYPE_SPI_MOUSE)
+  		return -ENODEV;
+ 
+-	switch (id->product) {
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J140K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J132:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680_ALT:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J213:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J214K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J223:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J230K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J152F:
+-		if (hdev->type != HID_TYPE_USBMOUSE)
+-			return -ENODEV;
+-		break;
+-	}
++	if (t2 && hdev->type != HID_TYPE_USBMOUSE)
++		return -ENODEV;
+ 
+ 	msc = devm_kzalloc(&hdev->dev, sizeof(*msc), GFP_KERNEL);
+ 	if (msc == NULL) {
+@@ -1545,20 +1749,10 @@ static int magicmouse_probe(struct hid_device *hdev,
+ 		msc->input_ops.setup_input = magicmouse_setup_input_spi;
+ 		break;
+ 	default:
+-		switch (id->product) {
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J140K:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J132:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680_ALT:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J213:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J214K:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J223:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J230K:
+-		case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J152F:
++		if (t2) {
+ 			msc->input_ops.raw_event = magicmouse_raw_event_t2;
+ 			msc->input_ops.setup_input = magicmouse_setup_input_t2;
+-			break;
+-		default:
++		} else {
+ 			msc->input_ops.raw_event = magicmouse_raw_event_usb;
+ 			msc->input_ops.setup_input = magicmouse_setup_input_usb;
+ 		}
+@@ -1622,15 +1816,6 @@ static int magicmouse_probe(struct hid_device *hdev,
+ 		break;
+ 	case USB_DEVICE_ID_APPLE_MAGICTRACKPAD2:
+ 	case USB_DEVICE_ID_APPLE_MAGICTRACKPAD2_USBC:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J140K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J132:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J680_ALT:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J213:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J214K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J223:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J230K:
+-	case USB_DEVICE_ID_APPLE_WELLSPRINGT2_J152F:
+ 		switch (id->vendor) {
+ 		case BT_VENDOR_ID_APPLE:
+ 			report = hid_register_report(hdev, HID_INPUT_REPORT,
+@@ -1649,7 +1834,13 @@ static int magicmouse_probe(struct hid_device *hdev,
+ 		case BUS_SPI:
+ 			report = hid_register_report(hdev, HID_INPUT_REPORT, SPI_REPORT_ID, 0);
+ 			break;
+-		default:  /* USB_DEVICE_ID_APPLE_MAGICTRACKPAD */
++		default:
++			if (t2) {
++				report = hid_register_report(hdev, HID_INPUT_REPORT,
++							     TRACKPAD2_USB_REPORT_ID, 0);
++				break;
++			}
++			/* USB_DEVICE_ID_APPLE_MAGICTRACKPAD */
+ 			report = hid_register_report(hdev, HID_INPUT_REPORT,
+ 				TRACKPAD_REPORT_ID, 0);
+ 			report = hid_register_report(hdev, HID_INPUT_REPORT,
+-- 
+2.56.1
+
