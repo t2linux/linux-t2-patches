@@ -674,7 +674,7 @@ index 000000000..8a93245c9
 +	acpi_status status;
 +	int ret;
 +
-+	smc = devm_kzalloc(&pdev->dev, sizeof(*smc), GFP_KERNEL);
++	smc = devm_kzalloc_obj(&pdev->dev, *smc);
 +	if (!smc)
 +		return -ENOMEM;
 +

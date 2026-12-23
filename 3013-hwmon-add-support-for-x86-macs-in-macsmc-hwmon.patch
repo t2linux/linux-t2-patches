@@ -848,15 +848,6 @@ index 14b68cf8c..d531eb412 100644
  static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
  					 struct device_node *hwmon_node)
  {
-@@ -907,7 +1588,7 @@ static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
- 
- 	if (n_fan) {
- 		hwmon->fan.fans = devm_kcalloc(hwmon->dev, n_fan,
--					       sizeof(struct macsmc_hwmon_fan), GFP_KERNEL);
-+						sizeof(struct macsmc_hwmon_fan), GFP_KERNEL);
- 		if (!hwmon->fan.fans)
- 			return -ENOMEM;
- 
 @@ -990,6 +1671,103 @@ static int macsmc_hwmon_populate_sensors(struct macsmc_hwmon *hwmon,
  	return 0;
  }
@@ -880,9 +871,9 @@ index 14b68cf8c..d531eb412 100644
 +	if (!count)
 +		return 0;
 +
-+	sensors->sensors = devm_kcalloc(hwmon->dev, count,
-+					sizeof(*sensors->sensors),
-+					GFP_KERNEL);
++	sensors->sensors = devm_kzalloc_objs(hwmon->dev,
++					*sensors->sensors,
++					count);
 +	if (!sensors->sensors)
 +		return -ENOMEM;
 +
@@ -913,8 +904,8 @@ index 14b68cf8c..d531eb412 100644
 +
 +	ret = apple_smc_read_u8(hwmon->smc, SMC_KEY(FNum), &count);
 +	if (count && !ret) {
-+		hwmon->fan.fans = devm_kcalloc(hwmon->dev, count,
-+				sizeof(struct macsmc_hwmon_fan), GFP_KERNEL);
++		hwmon->fan.fans = devm_kzalloc_objs(hwmon->dev,
++				struct macsmc_hwmon_fan, count);
 +		if (!hwmon->fan.fans)
 +			return -ENOMEM;
 +
@@ -972,7 +963,7 @@ index 14b68cf8c..d531eb412 100644
 +	if (!pdev->dev.of_node && !smc->is_acpi)
  		return -ENODEV;
  
- 	hwmon = devm_kzalloc(&pdev->dev, sizeof(*hwmon),
+ 	hwmon = devm_kzalloc_obj(&pdev->dev, *hwmon);
 @@ -1102,8 +1880,12 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
  
  	hwmon->dev = &pdev->dev;

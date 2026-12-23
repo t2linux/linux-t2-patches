@@ -180,7 +180,7 @@ index 8fe883066..900a46339 100644
 +	if (!pdev->dev.of_node && !smc->is_acpi)
  		return -ENODEV;
  
- 	rtc = devm_kzalloc(&pdev->dev, sizeof(*rtc), GFP_KERNEL);
+ 	rtc = devm_kzalloc_obj(&pdev->dev, *rtc);
 @@ -102,18 +171,40 @@ static int macsmc_rtc_probe(struct platform_device *pdev)
  	rtc->dev = &pdev->dev;
  	rtc->smc = smc;

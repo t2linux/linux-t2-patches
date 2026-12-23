@@ -324,7 +324,7 @@ index f2683800b..4ee2ce7ef 100644
 +		break;
 +	}
  
- 	msc = devm_kzalloc(&hdev->dev, sizeof(*msc), GFP_KERNEL);
+ 	msc = devm_kzalloc_obj(&hdev->dev, *msc);
  	if (msc == NULL) {
 @@ -1328,15 +1531,33 @@ static int magicmouse_probe(struct hid_device *hdev,
  

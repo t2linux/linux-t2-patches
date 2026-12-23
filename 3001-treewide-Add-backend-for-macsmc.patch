@@ -254,7 +254,7 @@ index 000000000..b8905c834
 +	__be32 count;
 +	int ret;
 +
-+	smc = devm_kzalloc(dev, sizeof(*smc), GFP_KERNEL);
++	smc = devm_kzalloc_obj(dev, *smc);
 +	if (!smc)
 +		return -ENOMEM;
 +
@@ -709,7 +709,7 @@ index 514cba7dc..eaebeb1be 100644
 +	const u8 flag = 1;
  	int ret;
  
- 	smc = devm_kzalloc(dev, sizeof(*smc), GFP_KERNEL);
+ 	smc = devm_kzalloc_obj(dev, *smc);
  	if (!smc)
  		return -ENOMEM;
  

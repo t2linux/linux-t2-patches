@@ -103,7 +103,7 @@ index 000000000..095653765
 +{
 +	struct macsmc_led *drv;
 +
-+	drv = devm_kzalloc(&pdev->dev, sizeof(*drv), GFP_KERNEL);
++	drv = devm_kzalloc_obj(&pdev->dev, *drv);
 +	if (!drv)
 +		return -ENOMEM;
 +

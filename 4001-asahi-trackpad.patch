@@ -261,7 +261,7 @@ index bf7dd0fbf..59e11f450 100644
 +	    hdev->type != HID_TYPE_SPI_KEYBOARD)
 +		return -ENODEV;
 +
- 	asc = devm_kzalloc(&hdev->dev, sizeof(*asc), GFP_KERNEL);
+ 	asc = devm_kzalloc_obj(&hdev->dev, *asc);
  	if (asc == NULL) {
  		hid_err(hdev, "can't alloc apple descriptor\n");
 @@ -1198,6 +1215,8 @@ static const struct hid_device_id apple_devices[] = {
@@ -424,7 +424,7 @@ index 9d325e29d..d72e1121e 100644
 +	if ((id->bus == BUS_SPI || id->bus == BUS_HOST) && fnmode == FKEYS_IGNORE)
 +		quirks &= ~APPLE_ISO_TILDE_QUIRK;
 +
- 	asc = devm_kzalloc(&hdev->dev, sizeof(*asc), GFP_KERNEL);
+ 	asc = devm_kzalloc_obj(&hdev->dev, *asc);
  	if (asc == NULL) {
  		hid_err(hdev, "can't alloc apple descriptor\n");
 @@ -1218,7 +1245,7 @@ static const struct hid_device_id apple_devices[] = {
@@ -1015,7 +1015,7 @@ index c2288961e..88a5f71d1 100644
 +	    hdev->type != HID_TYPE_SPI_MOUSE)
 +		return -ENODEV;
 +
- 	msc = devm_kzalloc(&hdev->dev, sizeof(*msc), GFP_KERNEL);
+ 	msc = devm_kzalloc_obj(&hdev->dev, *msc);
  	if (msc == NULL) {
  		hid_err(hdev, "can't alloc magicmouse descriptor\n");
  		return -ENOMEM;
@@ -2803,7 +2803,7 @@ index 000000000..2ed909895
 +	if (!ops || !ops->power_on || !ops->power_off || !ops->enable_irq || !ops->disable_irq)
 +		return -EINVAL;
 +
-+	spihid = devm_kzalloc(dev, sizeof(*spihid), GFP_KERNEL);
++	spihid = devm_kzalloc_obj(dev, *spihid);
 +	if (!spihid)
 +		return -ENOMEM;
 +
@@ -3116,7 +3116,7 @@ index 000000000..b631212b8
 +	struct spihid_apple_of *spihid_of;
 +	int err;
 +
-+	spihid_of = devm_kzalloc(dev, sizeof(*spihid_of), GFP_KERNEL);
++	spihid_of = devm_kzalloc_obj(dev, *spihid_of);
 +	if (!spihid_of)
 +		return -ENOMEM;
 +
@@ -3505,7 +3505,7 @@ index 000000000..3557b1e4e
 +	struct dockchannel *dockchannel;
 +	int ret;
 +
-+	dockchannel = devm_kzalloc(dev, sizeof(*dockchannel), GFP_KERNEL);
++	dockchannel = devm_kzalloc_obj(dev, *dockchannel);
 +	if (!dockchannel)
 +		return ERR_PTR(-ENOMEM);
 +
@@ -3623,7 +3623,7 @@ index 000000000..3557b1e4e
 +	struct device *dev = &pdev->dev;
 +	struct dockchannel_common *dcc;
 +
-+	dcc = devm_kzalloc(dev, sizeof(*dcc), GFP_KERNEL);
++	dcc = devm_kzalloc_obj(dev, *dcc);
 +	if (!dcc)
 +		return -ENOMEM;
 +
@@ -4036,7 +4036,7 @@ index 000000000..9cab638b3
 +	if (dchid->ifaces[index])
 +		return dchid->ifaces[index];
 +
-+	iface = devm_kzalloc(dchid->dev, sizeof(struct dchid_iface), GFP_KERNEL);
++	iface = devm_kzalloc_obj(dchid->dev, struct dchid_iface);
 +	if (!iface)
 +		return NULL;
 +
@@ -4918,7 +4918,7 @@ index 000000000..9cab638b3
 +	if (ret)
 +		return ret;
 +
-+	dchid = devm_kzalloc(dev, sizeof(*dchid), GFP_KERNEL);
++	dchid = devm_kzalloc_obj(dev, *dchid);
 +	if (!dchid) {
 +		return -ENOMEM;
 +	}
@@ -5178,7 +5178,7 @@ index 000000000..080d083ed
 +	if (ret)
 +		return ret;
 +
-+	helper = devm_kzalloc(dev, sizeof(*helper), GFP_KERNEL);
++	helper = devm_kzalloc_obj(dev, *helper);
 +	if (!helper)
 +		return -ENOMEM;
 +

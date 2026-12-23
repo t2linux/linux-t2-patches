@@ -206,7 +206,7 @@ index 000000000..e2fc7f4e3
 +{
 +	struct macsmc_wdt *drv;
 +
-+	drv = devm_kzalloc(&pdev->dev, sizeof(struct macsmc_wdt), GFP_KERNEL);
++	drv = devm_kzalloc_obj(&pdev->dev, struct macsmc_wdt);
 +	if (!drv)
 +		return -ENOMEM;
 +
