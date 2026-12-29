@@ -1,7 +1,7 @@
-From 6198179f0b5a3137c795c8ef2da8da1812a2823b Mon Sep 17 00:00:00 2001
+From 3d947af168e5bd896aabb48ae6e6b6f4461acdcb Mon Sep 17 00:00:00 2001
 From: "github-actions[bot]"
  <41898282+github-actions[bot]@users.noreply.github.com>
-Date: Thu, 24 Dec 2026 23:11:00 +0000
+Date: Tue, 29 Dec 2026 23:52:57 +0000
 Subject: [PATCH] Add APFS driver
 
 ---
@@ -4256,7 +4256,7 @@ index 000000000..e0b4c2998
 +}
 diff --git a/fs/apfs/compress.c b/fs/apfs/compress.c
 new file mode 100644
-index 000000000..a0c65b5b8
+index 000000000..9774642f4
 --- /dev/null
 +++ b/fs/apfs/compress.c
 @@ -0,0 +1,521 @@
@@ -4728,9 +4728,9 @@ index 000000000..a0c65b5b8
 +
 +	/* Mostly copied from ext4_read_inline_page() */
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0) || RHEL_VERSION_GE(10, 3)
-+	off = page_folio(page)->index << PAGE_SHIFT;
++	off = (loff_t)page_folio(page)->index << PAGE_SHIFT;
 +#else
-+	off = page->index << PAGE_SHIFT;
++	off = (loff_t)page->index << PAGE_SHIFT;
 +#endif
 +	addr = kmap(page);
 +	ret = apfs_compress_file_read_page(filp, addr, off);
