@@ -1,0 +1,276 @@
+From 71e59ecd364781d20a296cbfac5adb4fd08f85ef Mon Sep 17 00:00:00 2001
+From: LZong <LZong.tw@gmail.com>
+Date: Sun, 20 Dec 2026 20:39:31 +0800
+Subject: [PATCH 5002/5003] drm/appletbdrm: Never send vmalloc memory over USB
+
+Every update that changes something allocates its request with kvzalloc()
+and passes it to usb_bulk_msg(). A full update of a 2170x60 Touch Bar
+needs about 382 KiB, so kvzalloc() can fall back to vmalloc() when memory
+is fragmented. The DMA API rejects such a buffer, and the update is lost:
+
+  t2bce_core 0000:02:00.1: rejecting DMA map of vmalloc memory
+  WARNING: ./include/linux/dma-mapping.h:531 at usb_hcd_map_urb_for_dma
+  appletbdrm 7-6:2.1: [drm] *ERROR* Failed to send message (-11)
+
+kvzalloc() was introduced because kzalloc() failed for requests of this
+size. To keep that failure unlikely, do not go back to one allocation per
+update. Allocate one physically contiguous buffer, large enough for a full
+update, and reuse it. Try early, in probe, and again in .begin_fb_access
+if that failed. The buffer needs no lock, because the atomic helpers wait
+for the previous update of the plane before they start the next one.
+
+The size of the buffer is fixed now, so make sure that requests fit:
+
+ - Overlapping or very many damage clips can add up to more than the
+   buffer holds. Do a full update instead in that case.
+ - The damage iterator does not clip to the CRTC. Reject visible planes
+   that are larger than the display in .atomic_check.
+ - Saturate the size calculations.
+
+Fixes: aaaa684bab1f ("drm/appletbdrm: Use kvzalloc for big allocations")
+Assisted-by: LLM
+Signed-off-by: LZong <LZong.tw@gmail.com>
+---
+ drivers/gpu/drm/tiny/appletbdrm.c | 131 +++++++++++++++++++++++++-----
+ 1 file changed, 110 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/gpu/drm/tiny/appletbdrm.c b/drivers/gpu/drm/tiny/appletbdrm.c
+index f4e0340..ec90990 100644
+--- a/drivers/gpu/drm/tiny/appletbdrm.c
++++ b/drivers/gpu/drm/tiny/appletbdrm.c
+@@ -30,6 +30,7 @@
+ #include <drm/drm_gem_atomic_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_gem_shmem_helper.h>
++#include <drm/drm_managed.h>
+ #include <drm/drm_modeset_helper.h>
+ #include <drm/drm_plane.h>
+ #include <drm/drm_print.h>
+@@ -130,6 +131,15 @@ struct appletbdrm_device {
+ 	unsigned int width;
+ 	unsigned int height;
+ 
++	/*
++	 * DMA-able buffer for one full-screen update. Allocated once, in
++	 * probe or under the plane's modeset lock, and kept until the DRM
++	 * device is released. Only .atomic_update touches the contents, and
++	 * the atomic helpers never run two updates of a plane at once.
++	 */
++	struct appletbdrm_fb_request *request_buf;
++	size_t request_buf_size;
++
+ 	struct drm_device drm;
+ 	struct drm_display_mode mode;
+ 	struct drm_connector connector;
+@@ -140,7 +150,6 @@ struct appletbdrm_device {
+ 
+ struct appletbdrm_plane_state {
+ 	struct drm_shadow_plane_state base;
+-	struct appletbdrm_fb_request *request;
+ 	struct appletbdrm_fb_request_response *response;
+ 	size_t request_size;
+ 	size_t frames_size;
+@@ -304,6 +313,63 @@ static u32 rect_size(struct drm_rect *rect)
+ 		(BITS_TO_BYTES(APPLETBDRM_BITS_PER_PIXEL));
+ }
+ 
++static size_t appletbdrm_request_size(size_t frames_size)
++{
++	size_t size = size_add(frames_size, sizeof(struct appletbdrm_fb_request) +
++					    sizeof(struct appletbdrm_fb_request_footer));
++
++	/* Keep a saturated size saturated */
++	return size > SIZE_MAX - 15 ? SIZE_MAX : ALIGN(size, 16);
++}
++
++static size_t appletbdrm_frames_size(struct drm_plane_state *old_state,
++				     struct drm_plane_state *state)
++{
++	struct drm_atomic_helper_damage_iter iter;
++	struct drm_rect damage;
++	size_t frames_size = 0;
++
++	drm_atomic_helper_damage_iter_init(&iter, old_state, state);
++	drm_atomic_for_each_plane_damage(&iter, &damage) {
++		frames_size = size_add(frames_size,
++				       struct_size((struct appletbdrm_frame *)0, buf,
++						   rect_size(&damage)));
++	}
++
++	return frames_size;
++}
++
++/*
++ * The buffer is handed to usb_bulk_msg(), so it must be physically contiguous
++ * and must never come from vmalloc().
++ */
++static int appletbdrm_alloc_request_buf(struct appletbdrm_device *adev)
++{
++	size_t pixels_size, size;
++
++	if (adev->request_buf)
++		return 0;
++
++	/*
++	 * The damage iterator rounds a source rectangle with fractional
++	 * coordinates outwards, which can add one row and one column.
++	 */
++	pixels_size = array3_size(size_add(adev->width, 1),
++				  size_add(adev->height, 1),
++				  BITS_TO_BYTES(APPLETBDRM_BITS_PER_PIXEL));
++	size = appletbdrm_request_size(struct_size((struct appletbdrm_frame *)0, buf,
++						   pixels_size));
++
++	adev->request_buf = drmm_kzalloc(&adev->drm, size,
++					 GFP_KERNEL | __GFP_RETRY_MAYFAIL | __GFP_NOWARN);
++	if (!adev->request_buf)
++		return -ENOMEM;
++
++	adev->request_buf_size = size;
++
++	return 0;
++}
++
+ static int appletbdrm_connector_helper_get_modes(struct drm_connector *connector)
+ {
+ 	struct appletbdrm_device *adev = drm_to_adev(connector->dev);
+@@ -320,27 +386,31 @@ static int appletbdrm_primary_plane_helper_begin_fb_access(struct drm_plane *pla
+ 							   struct drm_plane_state *new_plane_state)
+ {
+ 	struct appletbdrm_plane_state *appletbdrm_state = to_appletbdrm_plane_state(new_plane_state);
+-	size_t frames_size = 0;
+-	struct drm_atomic_helper_damage_iter iter;
+-	struct drm_rect damage;
+-	size_t request_size;
+-
+-	drm_atomic_helper_damage_iter_init(&iter, plane->state, new_plane_state);
+-	drm_atomic_for_each_plane_damage(&iter, &damage) {
+-		frames_size += struct_size((struct appletbdrm_frame *)0, buf, rect_size(&damage));
+-	}
++	struct appletbdrm_device *adev = drm_to_adev(plane->dev);
++	size_t frames_size, request_size;
++	int ret;
+ 
++	frames_size = appletbdrm_frames_size(plane->state, new_plane_state);
+ 	if (!frames_size)
+ 		return 0;
+ 
+-	request_size = ALIGN(sizeof(struct appletbdrm_fb_request) +
+-		       frames_size +
+-		       sizeof(struct appletbdrm_fb_request_footer), 16);
++	/* Only allocates if the attempt made in probe failed */
++	ret = appletbdrm_alloc_request_buf(adev);
++	if (ret)
++		return ret;
+ 
+-	appletbdrm_state->request = kvzalloc(request_size, GFP_KERNEL);
+-
+-	if (!appletbdrm_state->request)
+-		return -ENOMEM;
++	request_size = appletbdrm_request_size(frames_size);
++	if (request_size > adev->request_buf_size) {
++		/*
++		 * Overlapping or very many clips can add up to more than a
++		 * full update, so do a full update instead.
++		 */
++		new_plane_state->ignore_damage_clips = true;
++		frames_size = appletbdrm_frames_size(plane->state, new_plane_state);
++		request_size = appletbdrm_request_size(frames_size);
++		if (request_size > adev->request_buf_size)
++			return -EINVAL;
++	}
+ 
+ 	appletbdrm_state->response = kzalloc_obj(*appletbdrm_state->response);
+ 
+@@ -359,6 +429,7 @@ static int appletbdrm_primary_plane_helper_atomic_check(struct drm_plane *plane,
+ 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state, plane);
+ 	struct drm_crtc *new_crtc = new_plane_state->crtc;
+ 	struct drm_crtc_state *new_crtc_state = NULL;
++	struct appletbdrm_device *adev = drm_to_adev(plane->dev);
+ 	int ret;
+ 
+ 	if (new_crtc)
+@@ -373,6 +444,14 @@ static int appletbdrm_primary_plane_helper_atomic_check(struct drm_plane *plane,
+ 	else if (!new_plane_state->visible)
+ 		return 0;
+ 
++	/*
++	 * The damage iterator does not clip to the CRTC, so a larger plane
++	 * would need a larger request than the display can show.
++	 */
++	if (new_plane_state->crtc_w != adev->mode.hdisplay ||
++	    new_plane_state->crtc_h != adev->mode.vdisplay)
++		return -EINVAL;
++
+ 	return 0;
+ }
+ 
+@@ -386,7 +465,7 @@ static int appletbdrm_flush_damage(struct appletbdrm_device *adev,
+ 	struct appletbdrm_fb_request_footer *footer;
+ 	struct drm_atomic_helper_damage_iter iter;
+ 	struct drm_framebuffer *fb = state->fb;
+-	struct appletbdrm_fb_request *request = appletbdrm_state->request;
++	struct appletbdrm_fb_request *request;
+ 	struct drm_device *drm = &adev->drm;
+ 	struct appletbdrm_frame *frame;
+ 	u64 timestamp = ktime_get_ns();
+@@ -398,12 +477,17 @@ static int appletbdrm_flush_damage(struct appletbdrm_device *adev,
+ 	if (!frames_size)
+ 		return 0;
+ 
++	request = adev->request_buf;
++
+ 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+ 	if (ret) {
+ 		drm_err(drm, "Failed to start CPU framebuffer access (%d)\n", ret);
+ 		goto end_fb_cpu_access;
+ 	}
+ 
++	/* The buffer still holds the previous request */
++	memset(request, 0, request_size);
++
+ 	request->header.unk_00 = cpu_to_le16(2);
+ 	request->header.unk_02 = cpu_to_le16(0x12);
+ 	request->header.unk_04 = cpu_to_le32(9);
+@@ -531,8 +615,7 @@ static struct drm_plane_state *appletbdrm_primary_plane_duplicate_state(struct d
+ 	if (!appletbdrm_state)
+ 		return NULL;
+ 
+-	/* Request and response are not duplicated and are allocated in .atomic_check */
+-	appletbdrm_state->request = NULL;
++	/* The response is not duplicated and is allocated in .begin_fb_access */
+ 	appletbdrm_state->response = NULL;
+ 
+ 	appletbdrm_state->request_size = 0;
+@@ -542,6 +625,9 @@ static struct drm_plane_state *appletbdrm_primary_plane_duplicate_state(struct d
+ 
+ 	__drm_gem_duplicate_shadow_plane_state(plane, new_shadow_plane_state);
+ 
++	/* Set in .begin_fb_access, for one update only */
++	new_shadow_plane_state->base.ignore_damage_clips = false;
++
+ 	return &new_shadow_plane_state->base;
+ }
+ 
+@@ -550,7 +636,6 @@ static void appletbdrm_primary_plane_destroy_state(struct drm_plane *plane,
+ {
+ 	struct appletbdrm_plane_state *appletbdrm_state = to_appletbdrm_plane_state(state);
+ 
+-	kvfree(appletbdrm_state->request);
+ 	kfree(appletbdrm_state->response);
+ 
+ 	__drm_gem_destroy_shadow_plane_state(&appletbdrm_state->base);
+@@ -787,6 +872,10 @@ static int appletbdrm_probe(struct usb_interface *intf,
+ 		return ret;
+ 	}
+ 
++	/* Not fatal, the first update tries again */
++	if (appletbdrm_alloc_request_buf(adev))
++		drm_warn(drm, "Failed to allocate the request buffer, will retry\n");
++
+ 	ret = drm_dev_register(drm, 0);
+ 	if (ret) {
+ 		drm_err(drm, "Failed to register DRM device\n");
+-- 
+2.56.1
+

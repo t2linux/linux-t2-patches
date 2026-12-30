@@ -1,0 +1,73 @@
+From fde2841fe724e67f6c6c94ff9941c28cca932d2a Mon Sep 17 00:00:00 2001
+From: LZong <LZong.tw@gmail.com>
+Date: Sun, 20 Dec 2026 20:39:31 +0800
+Subject: [PATCH 5003/5003] drm/appletbdrm: Free the old plane state in .reset
+
+drm_atomic_helper_resume() calls drm_mode_config_reset() while the plane
+still has a state. The driver's .reset only warns about that state and
+then overwrites the pointer, so each resume logs a warning and leaks it:
+
+  WARNING: drivers/gpu/drm/tiny/appletbdrm.c:513 at appletbdrm_primary_plane_reset+0x3e/0x48 [appletbdrm]
+
+Destroy the old state once the new one is allocated. If that fails, keep
+the old state, because the resume helper needs one.
+
+Mainline does not need this, since commit 3d95f93b30b8 ("drm/appletbdrm:
+Convert to atomic_create_state") removed the driver's .reset.
+
+Fixes: 6f6a6b9ae0b4 ("drm/appletbdrm: Add suspend and resume support")
+Assisted-by: LLM
+Signed-off-by: LZong <LZong.tw@gmail.com>
+---
+ drivers/gpu/drm/tiny/appletbdrm.c | 28 +++++++++++++++-------------
+ 1 file changed, 15 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/gpu/drm/tiny/appletbdrm.c b/drivers/gpu/drm/tiny/appletbdrm.c
+index ec90990..acf52af 100644
+--- a/drivers/gpu/drm/tiny/appletbdrm.c
++++ b/drivers/gpu/drm/tiny/appletbdrm.c
+@@ -590,19 +590,6 @@ static void appletbdrm_primary_plane_helper_atomic_disable(struct drm_plane *pla
+ 	drm_dev_exit(idx);
+ }
+ 
+-static void appletbdrm_primary_plane_reset(struct drm_plane *plane)
+-{
+-	struct appletbdrm_plane_state *appletbdrm_state;
+-
+-	WARN_ON(plane->state);
+-
+-	appletbdrm_state = kzalloc_obj(*appletbdrm_state);
+-	if (!appletbdrm_state)
+-		return;
+-
+-	__drm_gem_reset_shadow_plane(plane, &appletbdrm_state->base);
+-}
+-
+ static struct drm_plane_state *appletbdrm_primary_plane_duplicate_state(struct drm_plane *plane)
+ {
+ 	struct drm_shadow_plane_state *new_shadow_plane_state;
+@@ -643,6 +630,21 @@ static void appletbdrm_primary_plane_destroy_state(struct drm_plane *plane,
+ 	kfree(appletbdrm_state);
+ }
+ 
++static void appletbdrm_primary_plane_reset(struct drm_plane *plane)
++{
++	struct appletbdrm_plane_state *appletbdrm_state;
++
++	/* Resume needs a state, so keep the old one if this fails */
++	appletbdrm_state = kzalloc_obj(*appletbdrm_state);
++	if (!appletbdrm_state)
++		return;
++
++	if (plane->state)
++		appletbdrm_primary_plane_destroy_state(plane, plane->state);
++
++	__drm_gem_reset_shadow_plane(plane, &appletbdrm_state->base);
++}
++
+ static const struct drm_plane_helper_funcs appletbdrm_primary_plane_helper_funcs = {
+ 	.begin_fb_access = appletbdrm_primary_plane_helper_begin_fb_access,
+ 	.end_fb_access = drm_gem_end_shadow_fb_access,
+-- 
+2.56.1
+
