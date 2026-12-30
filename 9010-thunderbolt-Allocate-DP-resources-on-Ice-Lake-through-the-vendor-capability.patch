@@ -1,0 +1,142 @@
+From adc1d8c18775cbd99e64d63abc52ef0c7f1fa4de Mon Sep 17 00:00:00 2001
+From: Thiemo Fischer <16956980+ThiemoFischer@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 21:38:22 +0100
+Subject: [PATCH] thunderbolt: Allocate DP resources on Ice Lake through
+ the vendor capability
+
+Ice Lake host routers are not USB4 routers, so the software connection
+manager tries allocating the DP IN resource through the link DP sink
+registers. On Ice Lake that is not enough: after a DP OUT adapter is
+hot-plugged and a DP tunnel is set up, the DP IN adapter never signals
+HPD to the graphics driver and no AUX transactions go through.
+
+The router implements the USB4 DP resource router operations (0x11
+allocate, 0x12 de-allocate) behind the intel specific capability 0x08,
+with the metadata (DP IN adapter number) at offset 0xe0 and an
+opcode/status register with the ROUTER_CS_26 layout at offset 0xe1.
+This matches what macOS uses on these systems.
+
+Tested on MacBookPro16,2 with a Dell U2725QE (Goshen Ridge based
+Thunderbolt 4 hub monitor) hot-plugged after boot: i915 now receives
+HPD and reads DPCD/EDID over the tunnel.
+
+Link: https://github.com/t2linux/T2-Debian-and-Ubuntu-Kernel/issues/240
+Signed-off-by: Thiemo Fischer <16956980+ThiemoFischer@users.noreply.github.com>
+---
+ drivers/thunderbolt/switch.c | 62 ++++++++++++++++++++++++++++++++++++
+ drivers/thunderbolt/tb.h     | 12 +++++++
+ 2 files changed, 74 insertions(+)
+
+diff --git a/drivers/thunderbolt/switch.c b/drivers/thunderbolt/switch.c
+index d22d8db8f..ffd92c249 100644
+--- a/drivers/thunderbolt/switch.c
++++ b/drivers/thunderbolt/switch.c
+@@ -3699,6 +3699,64 @@ void tb_switch_suspend(struct tb_switch *sw, bool runtime)
+ 		tb_lc_set_sleep(sw);
+ }
+ 
++/*
++ * Ice Lake host routers are not USB4 routers but implement the USB4 DP
++ * resource router operations behind a vendor specific capability. The
++ * metadata goes to ICL_DP_RES_DATA and the opcode/status register at
++ * ICL_DP_RES_CMD has the same layout as ROUTER_CS_26. Without the
++ * allocation the DP IN adapter never forwards HPD from a hot-plugged
++ * DP OUT adapter.
++ */
++#define ICL_VSE_CAP_DP_RES	0x08
++#define ICL_DP_RES_DATA		0xe0
++#define ICL_DP_RES_CMD		0xe1
++
++static int icl_dp_resource_op(struct tb_switch *sw, struct tb_port *in,
++			      u32 opcode)
++{
++	ktime_t timeout;
++	int cap, ret;
++	u32 val;
++
++	cap = tb_switch_find_vse_cap(sw, ICL_VSE_CAP_DP_RES);
++	if (cap < 0)
++		return cap;
++
++	val = in->port;
++	ret = tb_sw_write(sw, &val, TB_CFG_SWITCH, cap + ICL_DP_RES_DATA, 1);
++	if (ret)
++		return ret;
++
++	val = ROUTER_CS_26_OV | opcode;
++	ret = tb_sw_write(sw, &val, TB_CFG_SWITCH, cap + ICL_DP_RES_CMD, 1);
++	if (ret)
++		return ret;
++
++	timeout = ktime_add_ms(ktime_get(), 100);
++	do {
++		ret = tb_sw_read(sw, &val, TB_CFG_SWITCH, cap + ICL_DP_RES_CMD, 1);
++		if (ret)
++			return ret;
++		if (!(val & ROUTER_CS_26_OV))
++			break;
++		usleep_range(50, 100);
++	} while (ktime_before(ktime_get(), timeout));
++
++	if (val & ROUTER_CS_26_OV)
++		return -ETIMEDOUT;
++	if (val & ROUTER_CS_26_ONS)
++		return -EOPNOTSUPP;
++
++	switch ((val & ROUTER_CS_26_STATUS_MASK) >> ROUTER_CS_26_STATUS_SHIFT) {
++	case 0:
++		return 0;
++	case 1:
++		return -EBUSY;
++	default:
++		return -EIO;
++	}
++}
++
+ /**
+  * tb_switch_query_dp_resource() - Query availability of DP resource
+  * @sw: Switch whose DP resource is queried
+@@ -3732,6 +3790,8 @@ int tb_switch_alloc_dp_resource(struct tb_switch *sw, struct tb_port *in)
+ 
+ 	if (tb_switch_is_usb4(sw))
+ 		ret = usb4_switch_alloc_dp_resource(sw, in);
++	else if (tb_switch_is_ice_lake(sw))
++		ret = icl_dp_resource_op(sw, in, USB4_SWITCH_OP_ALLOC_DP_RESOURCE);
+ 	else
+ 		ret = tb_lc_dp_sink_alloc(sw, in);
+ 
+@@ -3758,6 +3818,8 @@ void tb_switch_dealloc_dp_resource(struct tb_switch *sw, struct tb_port *in)
+ 
+ 	if (tb_switch_is_usb4(sw))
+ 		ret = usb4_switch_dealloc_dp_resource(sw, in);
++	else if (tb_switch_is_ice_lake(sw))
++		ret = icl_dp_resource_op(sw, in, USB4_SWITCH_OP_DEALLOC_DP_RESOURCE);
+ 	else
+ 		ret = tb_lc_dp_sink_dealloc(sw, in);
+ 
+diff --git a/drivers/thunderbolt/tb.h b/drivers/thunderbolt/tb.h
+index 8ed373e94..4768d5679 100644
+--- a/drivers/thunderbolt/tb.h
++++ b/drivers/thunderbolt/tb.h
+@@ -999,6 +999,18 @@ static inline bool tb_switch_is_titan_ridge(const struct tb_switch *sw)
+ 	return false;
+ }
+ 
++static inline bool tb_switch_is_ice_lake(const struct tb_switch *sw)
++{
++	if (sw->config.vendor_id == PCI_VENDOR_ID_INTEL) {
++		switch (sw->config.device_id) {
++		case PCI_DEVICE_ID_INTEL_ICL_NHI0:
++		case PCI_DEVICE_ID_INTEL_ICL_NHI1:
++			return true;
++		}
++	}
++	return false;
++}
++
+ static inline bool tb_switch_is_tiger_lake(const struct tb_switch *sw)
+ {
+ 	if (sw->config.vendor_id == PCI_VENDOR_ID_INTEL) {
+-- 
+2.53.0
+

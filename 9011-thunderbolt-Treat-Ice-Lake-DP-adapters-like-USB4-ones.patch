@@ -1,0 +1,50 @@
+From a1fb7d53f5932a914556cfcaccaefe537f78312a Mon Sep 17 00:00:00 2001
+From: Thiemo Fischer <16956980+ThiemoFischer@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 21:39:45 +0100
+Subject: [PATCH] thunderbolt: Treat Ice Lake DP adapters like USB4 ones
+
+With the DP resource allocated, a DP tunnel from an Ice Lake host router
+to a hot-plugged USB4 DP OUT adapter carries HPD and AUX, but the main
+link never reaches the sink: i915 trains the LTTPR in the DP OUT
+adapter, then clock recovery towards the DPRX fails on all lanes at
+every link rate.
+
+tb_dp_cm_handshake() is skipped because tb_dp_is_usb4() is false for
+the Ice Lake DP IN adapter. The USB4 DP OUT adapter of the device does
+not forward the main link until the connection manager handshake
+(DP_STATUS_CTRL UF and CMHS) is done. Ice Lake DP IN adapters also
+implement the DPRX capabilities read done bit.
+
+Treat Ice Lake routers like Titan Ridge and USB4 here.
+
+Tested on MacBookPro16,2 with a Dell U2725QE hot-plugged after boot:
+the handshake completes immediately and the link trains at 4x HBR3.
+
+Link: https://github.com/t2linux/T2-Debian-and-Ubuntu-Kernel/issues/240
+Signed-off-by: Thiemo Fischer <16956980+ThiemoFischer@users.noreply.github.com>
+---
+ drivers/thunderbolt/tunnel.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/thunderbolt/tunnel.c b/drivers/thunderbolt/tunnel.c
+index 2b9113720..1cd122afb 100644
+--- a/drivers/thunderbolt/tunnel.c
++++ b/drivers/thunderbolt/tunnel.c
+@@ -622,8 +622,12 @@ bool tb_tunnel_reserved_pci(struct tb_port *port, int *reserved_up,
+ 
+ static bool tb_dp_is_usb4(const struct tb_switch *sw)
+ {
+-	/* Titan Ridge DP adapters need the same treatment as USB4 */
+-	return tb_switch_is_usb4(sw) || tb_switch_is_titan_ridge(sw);
++	/*
++	 * Titan Ridge and Ice Lake DP adapters need the same treatment
++	 * as USB4.
++	 */
++	return tb_switch_is_usb4(sw) || tb_switch_is_titan_ridge(sw) ||
++	       tb_switch_is_ice_lake(sw);
+ }
+ 
+ static int tb_dp_cm_handshake(struct tb_port *in, struct tb_port *out,
+-- 
+2.53.0
+
