@@ -1,0 +1,383 @@
+From eb1ce427512e9435ae5c9006d18f9462e1ea479f Mon Sep 17 00:00:00 2001
+From: Lucas Goossen <lucas.goossen@hey.com>
+Date: Thu, 31 Dec 2026 20:54:24 +0000
+Subject: [PATCH] power: reset: macsmc-reboot: add x86 ACPI SMC support for
+ AUPO and MBSS
+
+Enable macsmc-reboot on Intel Macs using the ACPI SMC backend to expose
+auto-power-on after AC power loss (AUPO) and notify the SMC/bridgeOS of
+clean shutdowns and restarts (MBSS).
+
+On Macmini8,1, the SMC exposes AUPO (ui8, 1 byte, rw) for auto-power-on
+after AC loss and MBSS (ui16, 2 bytes, rw) for OS shutdown/restart state
+notification (2-byte big-endian 0x0001 on poweroff/halt, 0x0003 on
+restart, matching FreeBSD asmc D56747, D57086, D61260, and D61482).
+AUPO initializes to 0 on boot on Macmini8,1 and may not persist across
+boots, so userspace needs a kernel-serialized interface to re-arm it.
+
+Relax POWER_RESET_MACSMC to depend on MFD_MACSMC_CORE, spawn the
+macsmc-reboot MFD cell on ACPI backends when AUPO or MBSS exists, and
+add an smc->is_acpi probe path in macsmc-reboot:
+
+- Validate AUPO (1 byte, readable and writable) and MBSS (2 bytes,
+  writable); return -ENODEV silently if neither usable key is present.
+- Expose /sys/bus/platform/drivers/macsmc-reboot/<dev>/ac_power_mode
+  (off / restore, modeled on the downstream Apple Silicon / Asahi Linux
+  macsmc-reboot sysfs attribute) only when writable AUPO is present,
+  with mutex-serialized write and readback verification.
+- Leave actual x86 S5/reset execution to ACPI/EFI and register a
+  blocking reboot notifier instead of atomic sys-off handlers. On
+  SYS_POWER_OFF and SYS_HALT, clear AUPO to 0 only if currently
+  non-zero (so intentional shutdowns, including UPS poweroff, stay off)
+  and write MBSS=0x0001 if available; on SYS_RESTART, write MBSS=0x0003
+  if available (note that kernel_kexec() also dispatches SYS_RESTART).
+- Add MODULE_ALIAS("platform:macsmc-reboot") for module autoloading.
+
+The Apple Silicon RTKit/OF path has no intended functional change
+(ac_power_mode stays hidden when has_aupo is false).
+
+Signed-off-by: Lucas Goossen <lucas.goossen@hey.com>
+---
+ .../ABI/testing/sysfs-driver-macsmc-reboot    |  23 ++
+ drivers/mfd/macsmc-core.c                     |  13 ++
+ drivers/power/reset/Kconfig                   |   8 +-
+ drivers/power/reset/macsmc-reboot.c           | 196 ++++++++++++++++++
+ 4 files changed, 237 insertions(+), 3 deletions(-)
+ create mode 100644 Documentation/ABI/testing/sysfs-driver-macsmc-reboot
+
+diff --git a/Documentation/ABI/testing/sysfs-driver-macsmc-reboot b/Documentation/ABI/testing/sysfs-driver-macsmc-reboot
+new file mode 100644
+index 0000000..a724113
+--- /dev/null
++++ b/Documentation/ABI/testing/sysfs-driver-macsmc-reboot
+@@ -0,0 +1,23 @@
++What:		/sys/bus/platform/drivers/macsmc-reboot/<dev>/ac_power_mode
++Date:		December 2026
++KernelVersion:	7.4
++Contact:	Lucas Goossen <lucas.goossen@hey.com>
++Description:
++		Controls what the machine does when AC power returns after a
++		power loss. Currently exposed only on Intel Macs using the
++		ACPI SMC backend when the SMC provides a readable and writable
++		1-byte AUPO key (modeled on the downstream Apple Silicon /
++		Asahi Linux macsmc-reboot attribute). Reading lists the
++		available modes with the active mode in brackets; writing a
++		mode name updates the SMC key:
++
++		off:
++			stay off when AC power is restored
++		restore:
++			power on automatically if AC power is lost while the
++			system is running. Clean shutdown/halt (including a
++			UPS-initiated poweroff) clears AUPO to 0 so the
++			machine stays off when power returns. On T2 firmware
++			this setting may not persist across boots (on
++			Macmini8,1 it initializes to 0 on boot), so userspace
++			may need to write restore again after each boot.
+diff --git a/drivers/mfd/macsmc-core.c b/drivers/mfd/macsmc-core.c
+index 645963c..29a1a83 100644
+--- a/drivers/mfd/macsmc-core.c
++++ b/drivers/mfd/macsmc-core.c
+@@ -44,6 +44,10 @@ static const struct mfd_cell apple_smc_acpi_light[] = {
+ 	MFD_CELL_NAME("macsmc-light"),
+ };
+ 
++static const struct mfd_cell apple_smc_acpi_reboot[] = {
++	MFD_CELL_NAME("macsmc-reboot"),
++};
++
+ static const struct mfd_cell apple_smc_acpi_rtc[] = {
+ 	MFD_CELL_NAME("macsmc-rtc"),
+ };
+@@ -330,6 +334,15 @@ int apple_smc_probe(struct device *dev, const struct apple_smc_backend_ops *ops,
+ 			if (ret < 0)
+ 				return ret;
+ 		}
++
++		if (apple_smc_key_exists(smc, SMC_KEY(AUPO)) ||
++		    apple_smc_key_exists(smc, SMC_KEY(MBSS))) {
++			ret = devm_mfd_add_devices(dev, -1, apple_smc_acpi_reboot,
++						   ARRAY_SIZE(apple_smc_acpi_reboot),
++						   NULL, 0, NULL);
++			if (ret < 0)
++				return ret;
++		}
+ 	} else
+ 		ret = devm_mfd_add_devices(dev, -1, apple_smc_rtkit_devs,
+ 			ARRAY_SIZE(apple_smc_rtkit_devs), NULL, 0, NULL);
+diff --git a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
+index 14d62af..a6d86f9 100644
+--- a/drivers/power/reset/Kconfig
++++ b/drivers/power/reset/Kconfig
+@@ -142,12 +142,14 @@ config POWER_RESET_MCF_RCM
+ 
+ config POWER_RESET_MACSMC
+ 	tristate "Apple SMC reset/power-off driver"
+-	depends on MACSMC_RTKIT
++	depends on MFD_MACSMC_CORE
+ 	help
+ 	  This driver supports reset and power-off on Apple Mac machines
+-	  that implement this functionality via the SMC.
++	  that implement this functionality via the SMC, as well as AC
++	  power-loss auto-boot (AUPO) and shutdown/reboot state
++	  notification (MBSS) on Intel Macs using the ACPI SMC backend.
+ 
+-	  Say Y here if you have an Apple Silicon Mac.
++	  Say Y or M here if you have an Apple Silicon or Intel Mac.
+ 
+ config POWER_RESET_MSM
+ 	bool "Qualcomm MSM power-off driver"
+diff --git a/drivers/power/reset/macsmc-reboot.c b/drivers/power/reset/macsmc-reboot.c
+index 131ca75..3ee6cff 100644
+--- a/drivers/power/reset/macsmc-reboot.c
++++ b/drivers/power/reset/macsmc-reboot.c
+@@ -4,14 +4,21 @@
+  * Copyright The Asahi Linux Contributors
+  */
+ 
++#include <linux/cleanup.h>
+ #include <linux/delay.h>
+ #include <linux/mfd/core.h>
+ #include <linux/mfd/macsmc.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/platform_device.h>
+ #include <linux/reboot.h>
+ #include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/string_choices.h>
++#include <linux/sysfs.h>
++
++#include <asm/byteorder.h>
+ 
+ struct macsmc_reboot_nvmem {
+ 	struct nvmem_cell *shutdown_flag;
+@@ -33,10 +40,33 @@ enum boot_stage {
+ 	BOOT_STAGE_KERNEL_STARTED	= 0x30, /* Normal OS booting */
+ };
+ 
++/*
++ * SMC 'MBSS' key values on Intel/T2 Macs (see FreeBSD asmc D61260):
++ * written as 2-byte big-endian before clean shutdown/halt or restart so
++ * the SMC/bridgeOS knows the transition was requested by the OS.
++ */
++#define MACSMC_MBSS_POWEROFF	0x0001
++#define MACSMC_MBSS_RESTART	0x0003
++
++enum macsmc_ac_power_mode {
++	MACSMC_AC_POWER_OFF = 0,
++	MACSMC_AC_POWER_RESTORE = 1,
++};
++
++static const char * const macsmc_ac_power_modes[] = {
++	[MACSMC_AC_POWER_OFF]		= "off",
++	[MACSMC_AC_POWER_RESTORE]	= "restore",
++};
++
+ struct macsmc_reboot {
+ 	struct device *dev;
+ 	struct apple_smc *smc;
+ 	struct notifier_block reboot_notify;
++	/* Serializes AUPO sysfs access and shutdown clearing */
++	struct mutex aupo_lock;
++	bool has_aupo;
++	bool has_mbss;
++	bool shutting_down;
+ 
+ 	union {
+ 		struct macsmc_reboot_nvmem nvm;
+@@ -198,6 +228,167 @@ static void macsmc_power_init_error_counts(struct macsmc_reboot *reboot)
+ 		dev_err(reboot->dev, "Failed to reset boot_error_count\n");
+ }
+ 
++static ssize_t ac_power_mode_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct macsmc_reboot *reboot = dev_get_drvdata(dev);
++	u8 val;
++	int ret;
++
++	guard(mutex)(&reboot->aupo_lock);
++
++	ret = apple_smc_read_u8(reboot->smc, SMC_KEY(AUPO), &val);
++	if (ret < 0)
++		return ret;
++
++	return sysfs_emit(buf, "%s\n", val ? "off [restore]" : "[off] restore");
++}
++
++static ssize_t ac_power_mode_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct macsmc_reboot *reboot = dev_get_drvdata(dev);
++	u8 val, rb;
++	int mode, ret;
++
++	mode = sysfs_match_string(macsmc_ac_power_modes, buf);
++	if (mode < 0)
++		return mode;
++
++	val = mode;
++
++	guard(mutex)(&reboot->aupo_lock);
++
++	if (reboot->shutting_down)
++		return -EBUSY;
++
++	ret = apple_smc_write_u8(reboot->smc, SMC_KEY(AUPO), val);
++	if (ret < 0)
++		return ret;
++	if (ret != 0 && ret != sizeof(val))
++		return -EIO;
++
++	ret = apple_smc_read_u8(reboot->smc, SMC_KEY(AUPO), &rb);
++	if (ret < 0)
++		return ret;
++	if (rb != val)
++		return -EIO;
++
++	return count;
++}
++static DEVICE_ATTR_RW(ac_power_mode);
++
++static struct attribute *macsmc_reboot_attrs[] = {
++	&dev_attr_ac_power_mode.attr,
++	NULL
++};
++
++static umode_t macsmc_reboot_attr_visible(struct kobject *kobj,
++					  struct attribute *attr, int n)
++{
++	struct macsmc_reboot *reboot = dev_get_drvdata(kobj_to_dev(kobj));
++
++	return reboot && reboot->has_aupo ? attr->mode : 0;
++}
++
++static const struct attribute_group macsmc_reboot_group = {
++	.attrs = macsmc_reboot_attrs,
++	.is_visible = macsmc_reboot_attr_visible,
++};
++__ATTRIBUTE_GROUPS(macsmc_reboot);
++
++static void macsmc_acpi_clear_aupo(struct macsmc_reboot *reboot)
++{
++	u8 aupo;
++	int ret;
++
++	guard(mutex)(&reboot->aupo_lock);
++
++	reboot->shutting_down = true;
++
++	ret = apple_smc_read_u8(reboot->smc, SMC_KEY(AUPO), &aupo);
++	if (ret == 0 && !aupo)
++		return;
++
++	ret = apple_smc_write_u8(reboot->smc, SMC_KEY(AUPO), 0);
++	if (ret < 0)
++		dev_warn(reboot->dev, "Failed to clear AUPO (%d)\n", ret);
++	else if (ret != 0 && ret != sizeof(aupo))
++		dev_warn(reboot->dev, "Short write clearing AUPO (%d)\n", ret);
++}
++
++static int macsmc_acpi_reboot_notify(struct notifier_block *this,
++				     unsigned long action, void *data)
++{
++	struct macsmc_reboot *reboot = container_of(this, struct macsmc_reboot, reboot_notify);
++	__be16 mbss;
++	int ret;
++
++	switch (action) {
++	case SYS_RESTART:
++		/* Note: kernel_kexec() also dispatches SYS_RESTART without a firmware reset. */
++		mbss = cpu_to_be16(MACSMC_MBSS_RESTART);
++		break;
++	case SYS_HALT:
++	case SYS_POWER_OFF:
++		if (reboot->has_aupo)
++			macsmc_acpi_clear_aupo(reboot);
++		mbss = cpu_to_be16(MACSMC_MBSS_POWEROFF);
++		break;
++	default:
++		return NOTIFY_DONE;
++	}
++
++	if (reboot->has_mbss) {
++		ret = apple_smc_write(reboot->smc, SMC_KEY(MBSS), &mbss, sizeof(mbss));
++		if (ret < 0)
++			dev_warn(reboot->dev, "Failed to write MBSS=0x%04x (%d)\n",
++				 be16_to_cpu(mbss), ret);
++		else if (ret != 0 && ret != sizeof(mbss))
++			dev_warn(reboot->dev, "Short write to MBSS=0x%04x (%d)\n",
++				 be16_to_cpu(mbss), ret);
++	}
++
++	return NOTIFY_OK;
++}
++
++static int macsmc_reboot_acpi_probe(struct platform_device *pdev,
++				    struct macsmc_reboot *reboot)
++{
++	struct apple_smc_key_info info;
++	int ret;
++
++	ret = devm_mutex_init(&pdev->dev, &reboot->aupo_lock);
++	if (ret)
++		return ret;
++
++	if (apple_smc_get_key_info(reboot->smc, SMC_KEY(AUPO), &info) == 0 &&
++	    info.size == sizeof(u8) &&
++	    (info.flags & APPLE_SMC_READABLE) &&
++	    (info.flags & APPLE_SMC_WRITABLE))
++		reboot->has_aupo = true;
++
++	if (apple_smc_get_key_info(reboot->smc, SMC_KEY(MBSS), &info) == 0 &&
++	    info.size == sizeof(__be16) &&
++	    (info.flags & APPLE_SMC_WRITABLE))
++		reboot->has_mbss = true;
++
++	if (!reboot->has_aupo && !reboot->has_mbss)
++		return -ENODEV;
++
++	reboot->reboot_notify.notifier_call = macsmc_acpi_reboot_notify;
++	ret = devm_register_reboot_notifier(&pdev->dev, &reboot->reboot_notify);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "Failed to register reboot notifier\n");
++
++	dev_info(&pdev->dev, "ACPI SMC reboot support enabled (AUPO=%s, MBSS=%s)\n",
++		 str_yes_no(reboot->has_aupo), str_yes_no(reboot->has_mbss));
++
++	return 0;
++}
++
+ static int macsmc_reboot_probe(struct platform_device *pdev)
+ {
+ 	struct apple_smc *smc = dev_get_drvdata(pdev->dev.parent);
+@@ -213,6 +404,9 @@ static int macsmc_reboot_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, reboot);
+ 
++	if (smc->is_acpi)
++		return macsmc_reboot_acpi_probe(pdev, reboot);
++
+ 	for (i = 0; i < ARRAY_SIZE(nvmem_names); i++) {
+ 		struct nvmem_cell *cell;
+ 
+@@ -279,6 +473,7 @@ static struct platform_driver macsmc_reboot_driver = {
+ 	.driver = {
+ 		.name = "macsmc-reboot",
+ 		.of_match_table = macsmc_reboot_of_table,
++		.dev_groups = macsmc_reboot_groups,
+ 	},
+ 	.probe = macsmc_reboot_probe,
+ };
+@@ -287,3 +482,4 @@ module_platform_driver(macsmc_reboot_driver);
+ MODULE_LICENSE("Dual MIT/GPL");
+ MODULE_DESCRIPTION("Apple SMC reboot/poweroff driver");
+ MODULE_AUTHOR("Hector Martin <marcan@marcan.st>");
++MODULE_ALIAS("platform:macsmc-reboot");
+-- 
+2.43.0
+
