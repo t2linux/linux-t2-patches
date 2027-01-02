@@ -15,11 +15,11 @@ MacPros,etc), using macsmc-ac.
 
 Signed-off-by: Atharva Tiwari <atharvatiwarilinuxdev@gmail.com>
 ---
- drivers/power/supply/macsmc-power.c | 803 ++++++++++++++++++++++------
- 1 file changed, 654 insertions(+), 149 deletions(-)
+ drivers/power/supply/macsmc-power.c | 806 ++++++++++++++++++++++------
+ 1 file changed, 657 insertions(+), 149 deletions(-)
 
 diff --git a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-power.c
-index ced37a701..2ebf620a2 100644
+index ced37a701..25defa2a0 100644
 --- a/drivers/power/supply/macsmc-power.c
 +++ b/drivers/power/supply/macsmc-power.c
 @@ -7,8 +7,11 @@
@@ -955,7 +955,7 @@ index ced37a701..2ebf620a2 100644
  		psy_cfg.drv_data = power;
  		power->batt = devm_power_supply_register(dev, &power->batt_desc, &psy_cfg);
  		if (IS_ERR(power->batt)) {
-@@ -829,16 +1303,27 @@ static int macsmc_power_probe(struct platform_device *pdev)
+@@ -829,16 +1303,30 @@ static int macsmc_power_probe(struct platform_device *pdev)
  		/* Online status is fundamental */
  		props[nprops++] = POWER_SUPPLY_PROP_ONLINE;
  
@@ -968,12 +968,15 @@ index ced37a701..2ebf620a2 100644
 -			props[nprops++] = POWER_SUPPLY_PROP_VOLTAGE_NOW;
 -			props[nprops++] = POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
 +		if (smc->is_acpi) {
-+			props[nprops++] = POWER_SUPPLY_PROP_CURRENT_NOW;
++			if (apple_smc_key_exists(power->smc, power->has_battery ?
++						 SMC_KEY(ID0R) : SMC_KEY(ID2R)))
++				props[nprops++] = POWER_SUPPLY_PROP_CURRENT_NOW;
 +			props[nprops++] = POWER_SUPPLY_PROP_POWER_NOW;
 +			if (apple_smc_key_exists(power->smc, SMC_KEY(PD0R)))
 +				power->has_pd0r = true;
 +			/* MacBookPro5,x and 7,x dosent have VD0R key or any equivalent */
-+			if (!power->has_battery || apple_smc_key_exists(power->smc, SMC_KEY(VD0R)))
++			if (apple_smc_key_exists(power->smc, power->has_battery ?
++						 SMC_KEY(VD0R) : SMC_KEY(VD2R)))
 +				props[nprops++] = POWER_SUPPLY_PROP_VOLTAGE_NOW;
 +			if (apple_smc_key_exists(power->smc, SMC_KEY(ACPW)))
 +				props[nprops++] = POWER_SUPPLY_PROP_INPUT_POWER_LIMIT;
@@ -992,7 +995,7 @@ index ced37a701..2ebf620a2 100644
  		if (nprops > MACSMC_MAX_AC_PROPS)
  			return -ENOMEM;
  
-@@ -858,9 +1343,22 @@ static int macsmc_power_probe(struct platform_device *pdev)
+@@ -858,9 +1346,22 @@ static int macsmc_power_probe(struct platform_device *pdev)
  	if (!power->batt && !power->ac)
  		return -ENODEV;
  
@@ -1017,7 +1020,7 @@ index ced37a701..2ebf620a2 100644
  	return 0;
  }
  
-@@ -868,7 +1366,13 @@ static void macsmc_power_remove(struct platform_device *pdev)
+@@ -868,7 +1369,13 @@ static void macsmc_power_remove(struct platform_device *pdev)
  {
  	struct macsmc_power *power = dev_get_drvdata(&pdev->dev);
  
@@ -1032,7 +1035,7 @@ index ced37a701..2ebf620a2 100644
  }
  
  static const struct platform_device_id macsmc_power_id[] = {
-@@ -891,3 +1395,4 @@ MODULE_LICENSE("Dual MIT/GPL");
+@@ -891,3 +1398,4 @@ MODULE_LICENSE("Dual MIT/GPL");
  MODULE_DESCRIPTION("Apple SMC battery and power management driver");
  MODULE_AUTHOR("Hector Martin <marcan@marcan.st>");
  MODULE_AUTHOR("Michael Reeves <michael.reeves077@gmail.com>");
