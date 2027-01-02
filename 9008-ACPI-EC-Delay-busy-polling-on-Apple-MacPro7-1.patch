@@ -1,0 +1,98 @@
+From 236c256e6f7528939bbe9e99af2b2761a0925f17 Mon Sep 17 00:00:00 2001
+From: build <build@localhost>
+Date: Sat, 2 Jan 2027 06:50:46 +0300
+Subject: [PATCH] ACPI: EC: Delay busy polling on Apple MacPro7,1
+
+Until the EC event handler is installed, and during the noirq phases of
+suspend and resume, the EC driver busy polls EC_SC without any delay
+between reads. On the 2019 Mac Pro the EC is emulated by the T2 chip and
+stalls when EC_SC is read back to back while it processes a byte: IBF
+then stays set for tens of milliseconds instead of about 200us, and
+transactions time out. During boot this results in many errors like:
+
+  ACPI Error: AE_TIME, Returned by Handler for [EmbeddedControl]
+  ACPI Error: Aborting method \_SB.PCI0.LPCB.EC._REG due to previous error (AE_TIME)
+
+and delays boot by several seconds. The EC works normally once its GPE
+is in use.
+
+Reading an EC register from user space with the GPE masked and varying
+the delay before EC_SC is read after each write gives:
+
+  0us: 0/20 reads succeed    50us: 4/20    100us: 11/20    >=200us: 80/80
+
+Wait 550us, the default polling guard, between busy polling reads on
+this machine. Do not use ec->polling_guard for that, because ec_guard()
+waits for jiffies to advance when it is set, which may not happen during
+early resume.
+---
+ drivers/acpi/ec.c | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/acpi/ec.c b/drivers/acpi/ec.c
+index a89f10256..4c7267ff8 100644
+--- a/drivers/acpi/ec.c
++++ b/drivers/acpi/ec.c
+@@ -89,6 +89,8 @@ enum ec_command {
+ #define ACPI_EC_CLEAR_MAX	100	/* Maximum number of events to query
+ 					 * when trying to clear the EC */
+ #define ACPI_EC_MAX_QUERIES	16	/* Maximum number of parallel queries */
++#define ACPI_EC_UDELAY_BUSY	550	/* Busy polling delay for ECs that stall
++					 * when EC_SC is read back to back */
+ 
+ enum {
+ 	EC_FLAGS_QUERY_ENABLED,		/* Query is enabled */
+@@ -183,6 +185,7 @@ static struct workqueue_struct *ec_query_wq;
+ static int EC_FLAGS_CORRECT_ECDT; /* Needs ECDT port address correction */
+ static int EC_FLAGS_TRUST_DSDT_GPE; /* Needs DSDT GPE as correction setting */
+ static int EC_FLAGS_CLEAR_ON_RESUME; /* Needs acpi_ec_clear() on boot/resume */
++static unsigned int ec_busy_delay; /* Min delay (us) between busy polling reads */
+ 
+ /* --------------------------------------------------------------------------
+  *                           Logging/Debugging
+@@ -730,7 +733,7 @@ static int ec_guard(struct acpi_ec *ec)
+ 			/* Perform busy polling */
+ 			if (ec_transaction_completed(ec))
+ 				return 0;
+-			udelay(jiffies_to_usecs(guard));
++			udelay(max(jiffies_to_usecs(guard), ec_busy_delay));
+ 		} else {
+ 			/*
+ 			 * Perform wait polling
+@@ -1953,6 +1956,18 @@ static int ec_honor_dsdt_gpe(const struct dmi_system_id *id)
+ 	return 0;
+ }
+ 
++/*
++ * The EC emulated by the Apple T2 in the Mac Pro stops making progress when
++ * EC_SC is read back to back while it is processing a byte, so transactions
++ * time out whenever the driver is busy polling without a guard time.
++ */
++static int ec_slow_busy_polling(const struct dmi_system_id *id)
++{
++	pr_debug("Detected system needing delayed EC busy polling.\n");
++	ec_busy_delay = ACPI_EC_UDELAY_BUSY;
++	return 0;
++}
++
+ static const struct dmi_system_id ec_dmi_table[] __initconst = {
+ 	{
+ 		/*
+@@ -2017,6 +2032,14 @@ static const struct dmi_system_id ec_dmi_table[] __initconst = {
+ 			DMI_MATCH(DMI_SYS_VENDOR, "SAMSUNG ELECTRONICS CO., LTD."),
+ 		},
+ 	},
++	{
++		/* Apple Mac Pro (2019) */
++		.callback = ec_slow_busy_polling,
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Apple Inc."),
++			DMI_MATCH(DMI_PRODUCT_NAME, "MacPro7,1"),
++		},
++	},
+ 	{}
+ };
+ 
+-- 
+2.98.0
+
